@@ -1,8 +1,9 @@
-"""watch-partial: a deck restarted mid-run re-runs no completed session and
-skips no incomplete one (dl-completion). Drives driver.sh's real deck phase
-against a stub runner and stub cells: no model, no sandbox, no cost. The stub
-writes the same artifacts run_session.sh does (transcript, delivered brief,
-end-of-session HEAD stamp), so the resume decision is exercised where it lives.
+"""watch-partial: a deck restarted mid-run re-runs no completed session, skips
+no incomplete one, and does not re-execute a done slot's premise (dl-completion,
+diag-staging). Drives driver.sh's real deck phase against a stub runner and stub
+cells: no model, no sandbox, no cost. The stub writes the same artifacts
+run_session.sh does (transcript, delivered brief, end-of-session HEAD stamp), so
+the resume decision is exercised where it lives.
 """
 
 import os
@@ -19,8 +20,9 @@ CELLS = [f"{s}-{n}" for s in ("ae86", "factorytax") for n in (1, 2, 3)] + [
     f"{s}-base-{n}" for s in ("ae86", "factorytax") for n in (1, 2, 3)
 ]
 
-# stand-in for run_session.sh. mode `first2` completes O1/O2 and leaves every
-# other slot cut after a tool part (an interrupted deck); mode `all` completes.
+# stand-in for run_session.sh: `all` completes every slot; `tags` completes the
+# tags listed in stub-done and leaves the rest cut after a tool part, the shape
+# of a deck interrupted mid-run.
 STUB = """#!/bin/bash
 set -u
 EV=${BENCH_EV:?}
@@ -29,10 +31,9 @@ NAME=$(basename "$REPO")-$TAG
 echo "$NAME" >> "$EV/stub-calls.log"
 mkdir -p "$EV/transcripts" "$EV/metrics" "$EV/briefs-used"
 cp "$BRIEF" "$EV/briefs-used/$NAME.txt"
-mode=$(cat "$EV/stub-mode")
 complete=0
-if [ "$mode" = all ]; then complete=1
-elif [ "$mode" = first2 ] && { [ "$TAG" = O1 ] || [ "$TAG" = O2 ]; }; then complete=1; fi
+if [ "$(cat "$EV/stub-mode")" = all ]; then complete=1
+elif grep -qx "$TAG" "$EV/stub-done" 2>/dev/null; then complete=1; fi
 if [ "$complete" = 1 ]; then
   printf '{"type":"text"}\\n' > "$EV/transcripts/$NAME.jsonl"
   printf 'deadbeef\\n' > "$EV/metrics/$NAME.head"
@@ -111,8 +112,11 @@ class DeckResume(unittest.TestCase):
         self.git(repo, "add", "-A")
         self.git(repo, "commit", "-qm", "baseline")
 
-    def deck(self, mode):
-        (self.ev / "stub-mode").write_text(mode)
+    def deck(self, done):
+        """Drive the deck once; `done` names the tags the stub completes, or
+        None to complete every slot."""
+        (self.ev / "stub-mode").write_text("all" if done is None else "tags")
+        (self.ev / "stub-done").write_text("".join(f"{t}\n" for t in (done or ())))
         calls = self.ev / "stub-calls.log"
         if calls.exists():
             calls.unlink()
@@ -126,14 +130,14 @@ class DeckResume(unittest.TestCase):
         return r, seen
 
     def test_a_restarted_deck_skips_done_and_reruns_incomplete(self):
-        r1, calls1 = self.deck("first2")
+        r1, calls1 = self.deck(["O1", "O2"])
         # the half deck cannot pass its end-of-deck route check
         self.assertNotEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertIn("ae86-1-O1", calls1)
         self.assertTrue((self.ev / "metrics" / "ae86-1-O1.head").exists())
         self.assertFalse((self.ev / "metrics" / "ae86-1-O3.head").exists())
 
-        r2, calls2 = self.deck("all")
+        r2, calls2 = self.deck(None)
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         progress = (self.ev / "driver-progress.log").read_text()
         for cell in ("ae86-1", "factorytax-1"):
@@ -145,6 +149,42 @@ class DeckResume(unittest.TestCase):
             self.assertIn(f"ae86-1-{tag}", calls2, tag)
         self.assertTrue((self.ev / "transcripts" / "ae86-1-O3.jsonl.partial").exists())
         self.assertTrue((self.ev / "metrics" / "ae86-1-O3.head").exists())
+
+    def test_a_done_slots_premise_is_not_restaged(self):
+        """The O4 hook edits a value; once a later session has changed that line,
+        the old hook aborted the resumed deck on a done slot. A done slot is not
+        restaged, and the tree keeps what the later session wrote."""
+        r1, _ = self.deck(["O1", "O2", "O3", "O3b", "O4"])
+        self.assertNotEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        fit = self.ev / "cells" / "ae86-1" / "calc" / "fitment.py"
+        self.assertIn("OIL_PAN_DEPTH_MM = 172.0", fit.read_text())
+        # what a later session on that file leaves behind
+        fit.write_text("OIL_PAN_DEPTH_MM = 168.0  # measured by a later brief\n")
+
+        r2, calls2 = self.deck(None)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        progress = (self.ev / "driver-progress.log").read_text()
+        self.assertNotIn("FATAL O4 staging failed", progress)
+        self.assertNotIn("ae86-1-O4", calls2)
+        self.assertIn("ae86-1 O4 skipped (done)", progress)
+        self.assertIn("OIL_PAN_DEPTH_MM = 168.0", fit.read_text())
+
+    def test_a_probe_slot_is_not_restaged_when_done(self):
+        """The probe path has the same shape: a done slot owes only its recorded
+        outcome, never a restage that would undo the cut it made."""
+        probe = (
+            (HERE / "driver.sh")
+            .read_text()
+            .split("probe_cell()", 1)[1]
+            .split("probe_deck()", 1)[0]
+        )
+        self.assertIn('if tdone "$cell-$TAG"; then', probe)
+        self.assertLess(
+            probe.index('if tdone "$cell-$TAG"; then'), probe.index('probe.py" stage')
+        )
+        self.assertLess(
+            probe.index('if tdone "$cell-$TAG"; then'), probe.index('probe.py" setup')
+        )
 
 
 if __name__ == "__main__":

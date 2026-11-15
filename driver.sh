@@ -170,6 +170,11 @@ dispatch() {  # dispatch CELL SUBJECT REPO WIRED LINE
   local cell=$1 subject=$2 repo=$3 wired=$4 line=$5
   local TAG FILE HOOK COND
   IFS=$'\t' read -r TAG FILE HOOK COND <<< "$line"
+  # a completed session is never re-run, and neither is its premise staged nor
+  # its request adopted: on a resume the hook used to fire for done slots, and
+  # the O4 value edit is not idempotent once a later session touched that file
+  # (watch-partial)
+  if tdone "$cell-$TAG"; then log "$cell $TAG skipped (done)"; return 0; fi
   if [ "$COND" = w1 ] && [ "$wired" = 1 ]; then
     log "$cell $TAG skipped (depends-on present at seed)"
     return 0
@@ -237,6 +242,14 @@ probe_cell() {  # probe_cell CELL SUBJECT
   local cell=$1 subject=$2 repo="$EV/cells/$1"
   local TAG FILE HOOK COND
   while IFS=$'\t' read -r TAG FILE HOOK COND; do
+    # a completed slot is not restaged: re-staging the passage would undo a cut
+    # the finished session made. Only a missing outcome is owed, and check is
+    # idempotent (write_result replaces the slot's row) (watch-partial)
+    if tdone "$cell-$TAG"; then
+      python3 "$HERE/probe.py" check "$EV" "$cell" "$subject" "$TAG" \
+        || { log "FATAL probe check $cell $TAG"; exit 1; }
+      continue
+    fi
     # the fixture is P1's premise, so it is committed in P1's own step
     # (diag-staging: never a launch preamble)
     if [ "$TAG" = P1 ]; then
