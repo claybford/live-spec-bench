@@ -508,10 +508,12 @@ def cmd_skeleton(ev, out):
         data = json.loads(m.read_text())
         cost = sum((s.get("cost") or 0) for s in data.get("sessions", []))
         repo = ev / "cells" / cell
-        log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s%x00%b", "--reverse"],
+        log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s%x1f%b%x1e", "--reverse"],
                              capture_output=True, text=True).stdout if repo.exists() else ""
-        commits = [l for l in log.split("\n") if l and not l.startswith("baseline:")]
-        gated = sum("Reconciled: checklist" in c for c in commits)
+        # one record per commit: a multi-line body must not inflate the count
+        records = [r for r in log.split("\x1e") if r.strip()]
+        commits = [r for r in records if not r.split("\x1f", 1)[0].startswith("baseline:")]
+        gated = sum("Reconciled: checklist" in r for r in commits)
         rows.append((cell, tag, "done" if session_done(ev, name) else "INCOMPLETE",
                      len(commits), gated, cost))
     cells = sorted({r[0] for r in rows})

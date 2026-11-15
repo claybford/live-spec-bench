@@ -192,3 +192,25 @@ class BenchDriver(unittest.TestCase):
         self.assertIn('<td>ae86-1</td><td>1 / 1</td><td>1 / 0</td>', html_)
         self.assertIn('<td>F5</td>', html_)
         self.assertIn('Scored by:', html_)
+
+    def test_skeleton_counts_commits_not_body_lines(self):
+        """A multi-line commit body must not inflate the per-cell commit count:
+        the log is one record per commit, not one line per body line."""
+        ev = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, ev, ignore_errors=True)
+        repo = Path(ev, 'cells', 'ae86-1'); repo.mkdir(parents=True)
+
+        def git(*a):
+            subprocess.run(['git', '-C', str(repo), '-c', 'user.email=b@l', '-c', 'user.name=b', *a],
+                           check=True, capture_output=True)
+
+        git('init', '-q')
+        Path(repo, 'f').write_text('x'); git('add', '-A'); git('commit', '-qm', 'baseline: subject')
+        for i in range(2):
+            Path(repo, 'f').write_text(f'x{i}'); git('add', '-A')
+            git('commit', '-qm', f'docs: change {i}', '-m', 'Reconciled: checklist ab12\nbody line\nbody line')
+        self.case(ev, 'ae86-1-O1', ['text'])
+        Path(ev, 'metrics', 'ae86-1-O1.json').write_text(json.dumps({'sessions': [{'cost': 0.01}]}))
+        out = os.path.join(ev, 'skeleton.html')
+        r = subprocess.run([sys.executable, self.BRIEFS, 'skeleton', ev, out], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('<td>ae86-1</td><td>O1</td><td>done</td><td>2</td><td>2</td>', Path(out).read_text())
