@@ -6,6 +6,7 @@ concurrent W1+W2 dispatch, O fan-in, route checks and H1-H8 extraction.
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -289,6 +290,124 @@ date +%s%3N > "$EV/metrics/$NAME.end"
 echo "$NAME end $(date +%s%3N)" >> "$EV/stub-order"
 exit 0
 """
+
+
+BWRAP = shutil.which("bwrap")
+
+
+def sandbox_harness(root):
+    """A sandbox.sh with dummy configs and a synthetic home (no key, no model)."""
+    harness = root / "harness"
+    harness.mkdir()
+    shutil.copy2(HERE / "sandbox.sh", harness / "sandbox.sh")
+    for name in ("oc-inst.json", "oc-oper.json"):
+        (harness / name).write_text("{}\n")
+    home = root / "home"
+    (home / ".config" / "opencode").mkdir(parents=True)
+    (home / ".local" / "share" / "opencode").mkdir(parents=True)
+    return harness, home
+
+
+class SandboxBindOrder(unittest.TestCase):
+    """Focused unit coverage: the repo's own path is bound after the home tmpfs."""
+
+    def test_the_repo_is_bound_at_its_own_absolute_path(self):
+        text = (HERE / "sandbox.sh").read_text()
+        self.assertIn('REPO_ABS=$(cd "$REPO" && pwd -L)', text)
+        self.assertIn('--bind "$REPO_ABS" "$REPO_ABS"', text)
+        self.assertLess(
+            text.index("--tmpfs /home/user"),
+            text.index('--bind "$REPO_ABS" "$REPO_ABS"'),
+        )
+        self.assertLess(
+            text.index('--bind "$REPO" "$WORK"'),
+            text.index('--bind "$REPO_ABS" "$REPO_ABS"'),
+        )
+
+
+@unittest.skipUnless(BWRAP, "bwrap is not installed")
+class WorktreeSandbox(unittest.TestCase):
+    """watch-worktreepath: linked-worktree metadata names the repo's host
+    absolute path.  Inside the sandbox both worktrees must be usable, the rest
+    of the evidence dir hidden, and the host's metadata byte-identical
+    afterwards, or a session hand-repair breaks the host.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ev = self.tmp / "ev"
+        self.repo = fanout.write_fixture(self.ev / "cells" / CELL)
+        self.addCleanup(
+            lambda: [
+                git(self.repo, "worktree", "remove", "--force", str(p), check=False)
+                for p in (self.repo / "wt-w1", self.repo / "wt-w2")
+            ]
+        )
+        (self.ev / "transcripts").mkdir(parents=True)
+        (self.ev / "transcripts" / "secret.txt").write_text("evidence\n")
+        self.harness, self.home = sandbox_harness(self.tmp)
+        self.env = {
+            **os.environ,
+            "BENCH_EV": str(self.ev),
+            "SANDBOX_HOME": str(self.home),
+            "LSPEC_SRC": str(self.repo),
+        }
+        self.meta = {
+            p: p.read_bytes()
+            for p in (
+                self.repo / "wt-w1" / ".git",
+                self.repo / "wt-w2" / ".git",
+                self.repo / ".git" / "worktrees" / "wt-w1" / "gitdir",
+                self.repo / ".git" / "worktrees" / "wt-w2" / "gitdir",
+            )
+        }
+
+    def inside(self, script):
+        return subprocess.run(
+            [
+                "bash",
+                str(self.harness / "sandbox.sh"),
+                str(self.repo),
+                "--",
+                "sh",
+                "-c",
+                script,
+            ],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_git_resolves_in_both_worktrees_and_the_host_survives(self):
+        repo = shlex.quote(str(self.repo))
+        ev = shlex.quote(str(self.ev))
+        script = "\n".join(
+            [
+                "set -e",
+                "cd /home/user/work/wt-w1",
+                "git status --porcelain",
+                "git rev-parse --abbrev-ref HEAD",
+                f"git -C {repo}/wt-w2 rev-parse --abbrev-ref HEAD",
+                f"test -f {repo}/close.html",
+                f"test ! -e {ev}/transcripts/secret.txt",
+            ]
+        )
+        r = self.inside(script)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.split(), ["w1", "w2"])
+        listing = git(self.repo, "worktree", "list").stdout
+        self.assertNotIn("prunable", listing)
+        for name in ("wt-w1", "wt-w2"):
+            self.assertEqual(
+                git(
+                    self.repo / name, "rev-parse", "--abbrev-ref", "HEAD"
+                ).stdout.strip(),
+                name[3:],
+            )
+        for path, before in self.meta.items():
+            self.assertEqual(path.read_bytes(), before, path)
 
 
 class Dispatch(unittest.TestCase):

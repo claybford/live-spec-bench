@@ -13,6 +13,11 @@ if [ -n "$(git -C "$SRC" status --porcelain)" ]; then
   echo "sandbox.sh: LSPEC_SRC ($SRC) has uncommitted changes; the basis must be a commit (dl-artifact)" >&2; exit 2
 fi
 REPO=$1; shift
+# The repo's own absolute path, spelled as it was on the host: linked-worktree
+# metadata (.git files and .git/worktrees/*/gitdir) records this path, so the
+# sandbox must make it resolve identically or a session's git commands fail and
+# a hand repair rewrites the host's metadata to the /home/user/work alias.
+REPO_ABS=$(cd "$REPO" && pwd -L)
 METHOD=0
 if [ "${1:-}" = "--with-methodology" ]; then METHOD=1; shift; fi
 WORKDIR=""
@@ -35,6 +40,13 @@ ARGS=(
   --dir /home/user/.local/share --bind "$HOME_SRC/.local/share/opencode" /home/user/.local/share/opencode
   --dir /home/user/Documents --bind "$REPO" "$WORK"
 )
+# Same tree at its original path (watch-worktreepath): metadata that names the
+# repo resolves the same inside and outside, while the /home/user/work alias
+# stays. Only this repo is bound; the rest of the evidence dir and the real
+# home stay unbound (dl-sandbox, kp-evidence).
+if [ "$REPO_ABS" != "$WORK" ]; then
+  ARGS+=( --bind "$REPO_ABS" "$REPO_ABS" )
+fi
 if [ "$METHOD" = 1 ]; then
   mapfile -t FILES < <("$HERE/methodology-files.sh" "$SRC")
   [ "${#FILES[@]}" -gt 0 ] || { echo "sandbox.sh: no methodology collection derived from $SRC" >&2; exit 2; }
