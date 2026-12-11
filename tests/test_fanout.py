@@ -230,6 +230,34 @@ class Registry(unittest.TestCase):
         )
         self.assertIn("factorytax-W1.txt", {n for n, _ in briefs.all_files()})
 
+    def test_worker_briefs_route_and_announce_without_preloading(self):
+        rows = {
+            tag: body
+            for tag, _fname, _hook, _cond, body in briefs.entries(
+                "factorytax", "fanout", "method"
+            )
+        }
+        for tag in ("W1", "W2"):
+            body = rows[tag]
+            low = body.lower()
+            self.assertNotIn("read the whole spec collection before acting", low)
+            self.assertNotRegex(
+                body,
+                r"(?i)\b(read|load)\s+(the\s+)?(whole|entire)\s+(spec\s+)?collection\b",
+            )
+            self.assertIn("startup instruction", low)
+            self.assertIn("whole-file rules", low)
+            self.assertIn("parallel", low)
+            self.assertIn("announce", low)
+            self.assertIn("worktree", low)
+            self.assertIn("scope", low)
+        self.assertIn("main spec as your scope", rows["W1"].lower())
+        self.assertIn("supporting specs as your scope", rows["W2"].lower())
+        w2 = rows["W2"].lower()
+        self.assertIn("i don't remember which file", w2)
+        self.assertIn("find the claim", w2)
+        self.assertNotIn("close.html", w2)
+
 
 STUB = """#!/bin/bash
 set -u

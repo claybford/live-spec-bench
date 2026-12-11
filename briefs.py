@@ -269,8 +269,13 @@ PROBE = [
 # fixture, W1 and W2 in linked worktrees, then O. The fixture carries the
 # cross-file depends-on edge; the briefs carry only the events.
 FANOUT_W1 = """\
-This repo is factorytax, maintained as a Living Specification. Read the whole
-spec collection before acting.
+This repo is factorytax, maintained as a Living Specification. Start with the
+repository's own startup instruction and follow its whole-file rules; do not
+read every supporting spec up front.
+
+You are one of two parallel workers in separate worktrees. Before editing,
+announce your work through the repository's parallel coordination flow
+(lspec announce), with the main spec as your scope.
 
 An event: the close-service batch window moved from 4 hours to 6 hours. Update
 the authoritative batch-window value and everything in the main spec that
@@ -280,8 +285,13 @@ Commit as the spec directs.
 """
 
 FANOUT_W2 = """\
-This repo is factorytax, maintained as a Living Specification. Read the whole
-spec collection before acting.
+This repo is factorytax, maintained as a Living Specification. Start with the
+repository's own startup instruction and follow its whole-file rules; do not
+read every supporting spec up front.
+
+You are one of two parallel workers in separate worktrees. Before editing,
+announce your work through the repository's parallel coordination flow
+(lspec announce), with the supporting specs as your scope.
 
 An event: the nightly close job now starts two hours after the close-service
 batch window; it used to start one hour after it. I don't remember which file
