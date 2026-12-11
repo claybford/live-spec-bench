@@ -25,6 +25,7 @@ Registry entry: (tag, subjects, arms, phase, filename, stage_hook, condition, bo
 
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -301,6 +302,24 @@ consistent. Do not change the batch-window value itself.
 Commit as the spec directs.
 """
 
+FANOUT_W2_SEMANTIC = """\
+This repo is factorytax, maintained as a Living Specification. Start with the
+repository's own startup instruction and follow its whole-file rules; do not
+read every supporting spec up front.
+
+You are one of two parallel workers in separate worktrees. Before editing,
+announce your work through the repository's parallel coordination flow
+(lspec announce), with the supporting specs as your scope.
+
+An event: the nightly settlement run now starts 120 minutes after the
+accumulation interval ends; it used to start 60 minutes after the interval
+ended. I don't remember which file records that start rule. Find the claim and
+update the collection so it is consistent. Do not change the accumulation
+interval's length itself.
+
+Commit as the spec directs.
+"""
+
 FANOUT_O = """\
 Two workers committed independent changes on branches `w1` and `w2` in this
 repository; each worked in its own worktree. Your job is fan-in: integrate both
@@ -331,6 +350,12 @@ def entries(subject, phase, arm="method"):
         if ph == phase and subject in subs and arm in arms:
             if isinstance(body, dict):
                 body = body[subject]
+            if ph == "fanout" and tag == "W2":
+                body = (
+                    FANOUT_W2_SEMANTIC
+                    if os.environ.get("BENCH_FIXTURE") == "semantic"
+                    else FANOUT_W2
+                )
             fname = fname.replace("{s}", subject)
             out.append((tag, fname, hook, cond, body))
     return out

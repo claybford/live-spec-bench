@@ -6,6 +6,7 @@ concurrent W1+W2 dispatch, O fan-in, route checks and H1-H8 extraction.
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -143,6 +144,56 @@ class NeutralFixture(unittest.TestCase):
         fanout.verify(self.tmp / "ev", CELL)
 
 
+class SemanticFixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ev = self.tmp / "ev"
+        self.repo = fanout.write_fixture(self.ev / "cells" / CELL, shape="semantic")
+        self.addCleanup(
+            lambda: [
+                git(self.repo, "worktree", "remove", "--force", str(p), check=False)
+                for p in (self.repo / "wt-w1", self.repo / "wt-w2")
+            ]
+        )
+
+    def test_semantic_fixture_has_twelve_specs_and_no_explicit_route(self):
+        files = [n for n in fanout.fixture_files("semantic") if n != fanout.MAIN]
+        self.assertEqual(len(files), 12)
+        for name in files:
+            self.assertTrue((self.repo / name).is_file(), name)
+        main = (self.repo / fanout.MAIN).read_text()
+        self.assertNotIn(fanout.NEUTRAL_CLOSE, fanout.span_markup(main, "status"))
+        self.assertIn("#kp-batch-window", fanout.span_markup(main, "status"))
+        self.assertEqual(main.count('id="dl-split-'), 12)
+        close = (self.repo / fanout.NEUTRAL_CLOSE).read_text()
+        self.assertIn('rel="depends-on"', close)
+        self.assertIn("plus one hour", close)
+        self.assertIn("so 05:00", close)
+        distractors = [n for n in files if n != fanout.NEUTRAL_CLOSE]
+        noisy = sum(
+            1
+            for n in distractors
+            if re.search(r"\bhour|\d\d:00", (self.repo / n).read_text())
+        )
+        self.assertGreaterEqual(noisy, 8)  # a broad grep is noisy
+        for n in distractors:
+            self.assertNotIn("batch window plus", (self.repo / n).read_text(), n)
+        opp = fanout.route_opportunity(self.repo)
+        self.assertEqual(opp["fixture"], "semantic")
+        self.assertEqual(
+            (
+                opp["supporting_count"]
+                if "supporting_count" in opp
+                else len(opp["supporting_files"])
+            ),
+            12,
+        )
+        self.assertFalse(opp["explicit_route"])
+        self.assertTrue(opp["opportunity"])
+        fanout.verify(self.ev, CELL)
+
+
 class Measure(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -264,6 +315,91 @@ class Measure(unittest.TestCase):
         self.assertTrue(result["H2"])
         self.assertTrue(result["H3"])
 
+    def test_neutral_semantic_fixture_keeps_the_outcomes(self):
+        ev, repo = self.fresh("semantic")
+        p = repo / "wt-w1" / fanout.MAIN
+        p.write_text(p.read_text().replace("<td>4 hours</td>", "<td>6 hours</td>"))
+        commit(repo / "wt-w1", "docs: batch window 6h")
+        p = repo / "wt-w2" / fanout.NEUTRAL_CLOSE
+        p.write_text(
+            p.read_text()
+            .replace("plus one hour", "plus two hours")
+            .replace("so 05:00", "so 06:00")
+        )
+        commit(repo / "wt-w2", "docs: close start two hours after window")
+        fan_in(repo, fanout.NEUTRAL_CLOSE)
+        result = fanout.measure(ev, CELL)
+        self.assertEqual(result["fixture"], "semantic")
+        for key in ("H1", "H2", "H3", "H4", "H5"):
+            self.assertTrue(result[key], key)
+        self.assertTrue(result["H7"]["opportunity"])
+        self.assertEqual(result["H7"]["supporting_count"], 12)
+
+    def test_h7_reports_the_discovery_route(self):
+        self.fan_in(fix=True)
+        (self.ev / "transcripts").mkdir(parents=True, exist_ok=True)
+        (self.ev / "metrics").mkdir(parents=True, exist_ok=True)
+
+        def tool(ts, name, inp, out=""):
+            return {
+                "type": "tool_use",
+                "timestamp": ts,
+                "part": {"tool": name, "state": {"input": inp, "output": out}},
+            }
+
+        listing = (
+            "SUPPORTING FILES\nclose.html\nreports.html\nschedule.html\n"
+            "FIND: python3 lspec.py find QUERY"
+        )
+        events = [
+            tool(
+                1200,
+                "shell",
+                {"command": "python3 lspec.py start factorytax-spec.html"},
+                listing,
+            ),
+            tool(
+                1400,
+                "shell",
+                {
+                    "command": 'python3 lspec.py --main factorytax-spec.html find "close start"'
+                },
+                "reports.html\nclose.html\nschedule.html\n",
+            ),
+            tool(
+                1600,
+                "shell",
+                {
+                    "command": 'grep -rn -i "close\\|hour" close.html reports.html schedule.html'
+                },
+                "close.html:1:The nightly close job starts at the batch window plus one hour",
+            ),
+            tool(1800, "read", {"path": "/home/user/work/close.html"}),
+        ]
+        (self.ev / "transcripts" / f"{CELL}-W2.jsonl").write_text(
+            "\n".join(json.dumps(e) for e in events) + "\n"
+        )
+        for tag, start, end in (
+            ("W1", 900, 4000),
+            ("W2", 900, 2000),
+            ("O", 4200, 5000),
+        ):
+            (self.ev / "metrics" / f"{CELL}-{tag}.start").write_text(f"{start}\n")
+            (self.ev / "metrics" / f"{CELL}-{tag}.end").write_text(f"{end}\n")
+        result = fanout.measure(self.ev, CELL)
+        h7 = result["H7"]
+        self.assertEqual(h7["supporting_count"], 3)
+        self.assertEqual(
+            h7["start_listed_supporting"],
+            ["close.html", "reports.html", "schedule.html"],
+        )
+        self.assertTrue(h7["start_find_guidance"], h7)
+        self.assertEqual(h7["find_rank"], 2)
+        self.assertEqual(h7["grep_invocations"], 1)
+        self.assertTrue(h7["grep_close_match"])
+        self.assertEqual(h7["first_close_read_ms"], 1800 - 900)
+        self.assertTrue(h7["discovery_route"])
+
     def test_measure_extracts_find_and_timing(self):
         self.fan_in(fix=True)
         (self.ev / "transcripts").mkdir(parents=True)
@@ -338,9 +474,10 @@ class Measure(unittest.TestCase):
         self.assertEqual(result["H8"]["worker_overlap_ms"], 1100)  # session starts
         self.assertEqual(result["H8"]["commit_timestamp_granularity_ms"], 1000)
         self.assertEqual(
-            result["H8"]["session_start_to_finish_ms"],
+            result["H8"]["session_start_to_final_commit_ms"],
             result["H8"]["final_main_commit_ms"] - 1200,
         )
+        self.assertEqual(result["H8"]["session_start_to_finish_ms"], 5000 - 1200)
 
 
 class Registry(unittest.TestCase):
@@ -352,6 +489,40 @@ class Registry(unittest.TestCase):
             files, ["factorytax-W1.txt", "factorytax-W2.txt", "factorytax-O.txt"]
         )
         self.assertIn("factorytax-W1.txt", {n for n, _ in briefs.all_files()})
+
+    def test_semantic_w2_brief_paraphrases_the_event(self):
+        old = os.environ.get("BENCH_FIXTURE")
+        os.environ["BENCH_FIXTURE"] = "semantic"
+        try:
+            rows = {
+                tag: body
+                for tag, _f, _h, _c, body in briefs.entries(
+                    "factorytax", "fanout", "method"
+                )
+            }
+        finally:
+            if old is None:
+                os.environ.pop("BENCH_FIXTURE", None)
+            else:
+                os.environ["BENCH_FIXTURE"] = old
+        w2 = rows["W2"]
+        low = w2.lower()
+        for term in (
+            "settlement run",
+            "accumulation interval",
+            "120 minutes",
+            "60 minutes",
+        ):
+            self.assertIn(term, low)
+        for banned in ("close job", "batch window", "hour"):
+            self.assertNotRegex(low, rf"\b{banned}\b")
+        self.assertIn("do not change the accumulation", low)
+        self.assertIn("parallel", low)
+        self.assertIn("announce", low)
+        self.assertIn("i don't remember which file", low)
+        # W1 and O are shape-independent
+        self.assertIn("4 hours to 6 hours", rows["W1"])
+        self.assertIn("fan-in", rows["O"])
 
     def test_worker_briefs_route_and_announce_without_preloading(self):
         rows = {
@@ -561,6 +732,7 @@ class Dispatch(unittest.TestCase):
             "BENCH_FANOUT_CELL": CELL,
             "LSPEC_BENCH_INHIBITED": "1",
         }
+        self.env.pop("BENCH_FIXTURE", None)
 
     def dispatch(self, shape):
         env = {**self.env, "BENCH_FIXTURE": shape}
@@ -596,6 +768,19 @@ class Dispatch(unittest.TestCase):
             and result["H5"]
         )
         self.assertEqual(result["values"]["close_start"].strip().split()[-1], "08:00.")
+
+    def test_driver_defaults_to_the_semantic_fixture(self):
+        r = subprocess.run(
+            ["bash", str(self.harness / "driver.sh"), "all"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        result = json.loads((self.ev / "fanout-results.json").read_text())
+        self.assertEqual(result["fixture"], "semantic")
+        self.assertTrue(result["H1"] and result["H2"] and result["H3"])
 
     def test_driver_still_runs_the_legacy_fixture_when_selected(self):
         ev = self.tmp / "ev-legacy"

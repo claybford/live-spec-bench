@@ -30,9 +30,9 @@ FANOUT_CELL=${BENCH_FANOUT_CELL:-factorytax-fanout-1}
 if [ "$PROCEDURE" = fanout ] && [ -z "${BENCH_MODEL:-}" ]; then
   export BENCH_MODEL=fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1017#high
 fi
-# New fanout runs use the neutral, non-explicit fixture so W2's find has a
-# genuine opportunity (dl-neutralfixture); legacy is re-measured, not re-created.
-if [ "$PROCEDURE" = fanout ]; then export BENCH_FIXTURE=${BENCH_FIXTURE:-neutral}; fi
+# New fanout runs use the semantic shape (12 neutral supporting specs, hour
+# distractors); legacy/neutral are kept for frozen evidence (dl-semanticfixture).
+if [ "$PROCEDURE" = fanout ]; then export BENCH_FIXTURE=${BENCH_FIXTURE:-semantic}; fi
 mkdir -p "$EV/transcripts" "$EV/metrics" "$EV/logs"
 export BENCH_EV=$EV
 

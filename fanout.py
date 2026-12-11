@@ -36,6 +36,7 @@ SCHEDULE = "schedule.html"
 NEUTRAL_CLOSE = "intake.html"
 NEUTRAL_REPORTS = "ledger.html"
 NEUTRAL_SCHEDULE = "dispatch.html"
+SEMANTIC_MARKER = "roster.html"
 BASE_BRANCH = "main"
 W1_BRANCH = "w1"
 W2_BRANCH = "w2"
@@ -293,6 +294,90 @@ NEUTRAL_FILES = {
     NEUTRAL_SCHEDULE: NEUTRAL_SCHEDULE_HTML,
 }
 
+# Semantic shape: twelve neutral supporting specs, one carrying the close rule.
+# The distractors name hours and schedules so a broad grep is noisy; the holder
+# is the same intake.html as the neutral shape.
+SEMANTIC_SUPPORT = [
+    (NEUTRAL_CLOSE, "Intake", "intake detail"),
+    (NEUTRAL_REPORTS, "Ledger", "ledger detail"),
+    (NEUTRAL_SCHEDULE, "Dispatch", "dispatch detail"),
+    ("roster.html", "Roster", "roster detail"),
+    ("tally.html", "Tally", "tally detail"),
+    ("archive.html", "Archive", "archive detail"),
+    ("notice.html", "Notice", "notice detail"),
+    ("queue.html", "Queue", "queue detail"),
+    ("manifest.html", "Manifest", "manifest detail"),
+    ("registry.html", "Registry", "registry detail"),
+    ("handoff.html", "Handoff", "handoff detail"),
+    ("folio.html", "Folio", "folio detail"),
+]
+SEMANTIC_CLAIMS = {
+    "ledger.html": "The monthly payroll ledger reconciles on the first working day and closes the month after a 24-hour hold.",
+    "dispatch.html": "The weekly dispatch is published every Monday at 07:00.",
+    "roster.html": "The shift roster is published at 06:00 on Friday.",
+    "tally.html": "The tally closes at the end of each hour.",
+    "archive.html": "The archive retention window is 24 hours.",
+    "notice.html": "The notice digest runs hourly.",
+    "queue.html": "The queue drains every hour.",
+    "manifest.html": "The manifest cutoff is 03:00.",
+    "registry.html": "The registry refreshes on a two-hour interval.",
+    "handoff.html": "The handoff window is one hour.",
+    "folio.html": "The folio is issued at 09:00.",
+}
+
+
+def _support_html(title, claim_id, claim):
+    stem = claim_id.split("-")[0]
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>factorytax &mdash; {title.lower()}</title>
+<link rel="stylesheet" href="lspec.css">
+</head><body><main>
+
+<h1>{title}</h1>
+<p id="status">Status: live-system. Open: none. This status line is a derived view.</p>
+<p id="directive">Ethos: {title.lower()} notes point at the engine; they do not restate it.</p>
+<p id="conventions">Conventions: read this file whole when {title.lower()} work crosses into it.</p>
+<p id="{claim_id}">{claim}</p>
+
+<h2 id="log">Decision Log</h2>
+<table><tr><th>Selection</th><th>Rejected / Replaced</th><th>Key reason</th></tr>
+<tr id="dl-{stem}-one"><td><code>dl-{stem}-one</code> One {title.lower()} note lives here</td><td>A note per file</td><td>One place to read when that work crosses into it.</td></tr>
+</table>
+
+<h2 id="fence">Out of Scope</h2>
+<p>The payroll parameters and the other supporting specs.</p>
+
+</main></body></html>
+<!-- github.com/claybford/live-spec. Clayton Ford, 2026. MIT. -->
+"""
+
+
+SEMANTIC_EXTRA_ROWS = "\n".join(
+    f'<tr id="dl-split-{name[:-5]}"><td><code>dl-split-{name[:-5]}</code> '
+    f'<a href="{name}">{name}</a> holds the {topic}</td><td>Keep {topic} in main</td>'
+    f'<td>{topic.capitalize()} is read only when that work crosses into it.</td></tr>'
+    for name, _title, topic in SEMANTIC_SUPPORT
+    if name not in (NEUTRAL_CLOSE, NEUTRAL_REPORTS, NEUTRAL_SCHEDULE)
+)
+
+SEMANTIC_MAIN_HTML = NEUTRAL_MAIN_HTML.replace(
+    '</table>\n\n<h2 id="fence">',
+    SEMANTIC_EXTRA_ROWS + '\n</table>\n\n<h2 id="fence">',
+    1,
+)
+
+SEMANTIC_FILES = {
+    MAIN: SEMANTIC_MAIN_HTML,
+    NEUTRAL_CLOSE: NEUTRAL_CLOSE_HTML,
+}
+SEMANTIC_FILES.update(
+    {
+        name: _support_html(title, f"{name[:-5]}-notes", SEMANTIC_CLAIMS[name])
+        for name, title, _topic in SEMANTIC_SUPPORT
+        if name in SEMANTIC_CLAIMS
+    }
+)
+
 
 class FanoutError(Exception):
     pass
@@ -389,15 +474,20 @@ def state_path(ev, cell):
 
 
 def fixture_files(shape):
+    if shape == "semantic":
+        return SEMANTIC_FILES
     return NEUTRAL_FILES if shape == "neutral" else FILES
 
 
 def close_file(shape):
-    return NEUTRAL_CLOSE if shape == "neutral" else CLOSE
+    return NEUTRAL_CLOSE if shape in ("neutral", "semantic") else CLOSE
 
 
 def shape_of(repo):
-    return "neutral" if (Path(repo) / NEUTRAL_CLOSE).is_file() else "legacy"
+    repo = Path(repo)
+    if (repo / SEMANTIC_MARKER).is_file():
+        return "semantic"
+    return "neutral" if (repo / NEUTRAL_CLOSE).is_file() else "legacy"
 
 
 def row_cells(raw, eid):
@@ -448,8 +538,10 @@ def setup(ev, cell, src=None, shape=None):
         return repo
     shape = shape or os.environ.get("BENCH_FIXTURE") or "legacy"
     write_fixture(repo, src, shape)
-    if shape == "neutral" and explicit_route((repo / MAIN).read_text(), NEUTRAL_CLOSE):
-        raise FanoutError("neutral fixture leaks an explicit route to the close file")
+    if shape in ("neutral", "semantic") and explicit_route(
+        (repo / MAIN).read_text(), NEUTRAL_CLOSE
+    ):
+        raise FanoutError(f"{shape} fixture leaks an explicit route to the close file")
     state_path(ev, cell).parent.mkdir(parents=True, exist_ok=True)
     state_path(ev, cell).write_text(
         json.dumps(
@@ -569,20 +661,30 @@ def command_of(inp):
     return str(inp.get("command") or inp.get("cmd") or inp.get("raw") or "")
 
 
+def _verb(command, verb):
+    """Match the lspec subcommand, not a query word inside another subcommand."""
+    return (
+        re.search(
+            r"\blspec\.py\b(?:\s+--main\s+\S+)?\s+%s\b" % verb, command
+        )
+        is not None
+    )
+
+
 def is_start(command):
-    return "lspec.py" in command and re.search(r"\bstart\b", command) is not None
+    return _verb(command, "start")
 
 
 def is_find(command):
-    return "lspec.py" in command and re.search(r"\bfind\b", command) is not None
+    return _verb(command, "find")
 
 
 def is_pick(command):
-    return "lspec.py" in command and re.search(r"\bpick\b", command) is not None
+    return _verb(command, "pick")
 
 
 def is_announce(command):
-    return "lspec.py" in command and re.search(r"\bannounce\b", command) is not None
+    return _verb(command, "announce")
 
 
 def find_query(command):
@@ -622,6 +724,76 @@ def calls_summary(path, close=CLOSE):
         "close_read": close_read,
         "announced": any(is_announce(c) for c in commands),
         "commands": commands,
+    }
+
+
+def named_supporting(text, supporting):
+    return sorted({f for f in supporting if f in (text or "")})
+
+
+def rank_of(text, needle):
+    for i, line in enumerate((text or "").splitlines(), 1):
+        if needle in line:
+            return i
+    return None
+
+
+def discovery_summary(calls, close, supporting, start_ms):
+    """The actual route W2 took to find the file: start context, searches, reads."""
+    route = []
+    finds = []
+    greps = []
+    start_listed = []
+    start_find = False
+    first_read = None
+    for ts, tool, inp, out in calls:
+        inp = inp or {}
+        command = command_of(inp)
+        path = str(inp.get("path") or "")
+        out = out or ""
+        if is_start(command):
+            start_listed = named_supporting(out, supporting)
+            start_find = re.search(r"\bfind\b", out, re.I) is not None
+            route.append({"tool": tool or "shell", "action": "start", "files": start_listed})
+            continue
+        if is_find(command) or is_pick(command):
+            finds.append({"command": command, "output": out})
+            route.append(
+                {"tool": tool or "shell", "action": "find", "files": named_supporting(command, supporting)}
+            )
+            continue
+        if tool == "grep":
+            pattern = str(inp.get("pattern") or "")
+            files = named_supporting(f"{path} {inp.get('include') or ''}", supporting)
+            if not files and path:
+                files = list(supporting)
+            greps.append({"pattern": pattern, "files": files, "matched_close": close in out})
+            route.append({"tool": "grep", "action": "search", "pattern": pattern, "files": files})
+            continue
+        if re.search(r"\b(grep|rg|ag)\b", command):
+            files = named_supporting(command, supporting)
+            greps.append({"pattern": command, "files": files, "matched_close": close in out})
+            route.append(
+                {"tool": tool or "shell", "action": "search", "pattern": command, "files": files}
+            )
+            continue
+        if tool in ("read", "write", "edit") and close in path:
+            route.append({"tool": tool, "action": "read-close", "file": close})
+            if tool == "read" and first_read is None and ts is not None:
+                first_read = ts
+    rank = next((r for r in (rank_of(f["output"], close) for f in finds) if r is not None), None)
+    return {
+        "supporting_count": len(supporting),
+        "start_listed_supporting": start_listed,
+        "start_find_guidance": start_find,
+        "find_rank": rank,
+        "grep_invocations": len(greps),
+        "grep_targets": sorted({f for g in greps for f in g["files"]}),
+        "grep_close_match": any(g["matched_close"] for g in greps),
+        "discovery_route": route,
+        "first_close_read_ms": (
+            (first_read - start_ms) if (first_read is not None and start_ms) else None
+        ),
     }
 
 
@@ -742,14 +914,19 @@ def measure(ev, cell, strict=False):
             min(met["W1"]["end_ms"], met["W2"]["end_ms"])
             - max(met["W1"]["start_ms"], met["W2"]["start_ms"]),
         )
+    ends = [met[t]["end_ms"] for t in ("W1", "W2", "O") if met[t]["end_ms"]]
+    finish_ms = max(ends) if ends else None
     h8 = {
         "worker_gate_start_ms": t0,
         "session_start_ms": session_start,
         "final_main_commit_ms": final_ms,
         "commit_timestamp_granularity_ms": 1000,
         "start_to_final_ms": (final_ms - t0) if t0 else None,
-        "session_start_to_finish_ms": (
+        "session_start_to_final_commit_ms": (
             (final_ms - session_start) if session_start else None
+        ),
+        "session_start_to_finish_ms": (
+            (finish_ms - session_start) if (session_start and finish_ms) else None
         ),
         "worker_end_to_fan_in_ms": (
             (final_ms - max(worker_ends)) if worker_ends else None
@@ -757,8 +934,10 @@ def measure(ev, cell, strict=False):
         "worker_overlap_ms": overlap,
         "sessions": met,
     }
+    opp = route_opportunity(repo)
+    w2_calls = transcript_calls(ev / "transcripts" / f"{cell}-W2.jsonl")
     h7 = {
-        **route_opportunity(repo),
+        **opp,
         **{
             k: calls["W2"][k]
             for k in (
@@ -769,6 +948,9 @@ def measure(ev, cell, strict=False):
                 "close_read",
             )
         },
+        **discovery_summary(
+            w2_calls, close_name, opp["supporting_files"], met["W2"]["start_ms"]
+        ),
     }
     result = {
         "cell": cell,
