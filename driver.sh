@@ -3,9 +3,11 @@
 # briefs by the registry, stages material, resumes, classifies completion.
 # Replaces the per-run hand-driven steps whose defects are recorded in the
 # bench spec (diag-staging, watch-prestaged, watch-partial, watch-rc).
-# Phases: setup | inst | deck | probe | all (default) | score | score-blind.
+# Phases: setup | inst | deck | probe | trackday | all (default) | score | score-blind.
 # BENCH_PROCEDURE=outcome (default) runs the twelve-cell two-arm deck; =probe
-# runs the six method cells through the planted-defect probe (dl-probe).
+# runs the six method cells through the planted-defect probe (dl-probe);
+# =fanout runs the two-worker factorytax fan-in (kp-fanout); =trackday runs the
+# three-worker AE86 track-day fan-in (kp-trackday, dl-trackday).
 # Method cells carry lspec and hooks, baseline cells a NOTES.md brief and no
 # tool; held-out slots run only under BENCH_HELDOUT=1 (dl-heldout). Resumable:
 # a session whose transcript ends in a final text part and whose end-of-session
@@ -24,11 +26,15 @@ PHASE=${1:-all}
 # outcome (default): twelve cells, two arms, the operating deck (dl-baseline).
 # probe: six method cells, P1/P2 planted-defect slots (dl-probe).
 # fanout: one pre-split fixture, W1+W2 concurrent, O fan-in (kp-fanout, dl-fanout).
+# trackday: one automotive collection, W1+W2+W3 concurrent, O fan-in (kp-trackday).
 PROCEDURE=${BENCH_PROCEDURE:-outcome}
 FANOUT_CELL=${BENCH_FANOUT_CELL:-factorytax-fanout-1}
-# fanout's primary model is DeepSeek; BENCH_MODEL selects the GLM comparator.
-if [ "$PROCEDURE" = fanout ] && [ -z "${BENCH_MODEL:-}" ]; then
-  export BENCH_MODEL=fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1017#high
+TRACKDAY_CELL=${BENCH_TRACKDAY_CELL:-ae86-trackday-1}
+# fanout and trackday primary models are DeepSeek; BENCH_MODEL selects the GLM comparator.
+if [ "$PROCEDURE" = fanout ] || [ "$PROCEDURE" = trackday ]; then
+  if [ -z "${BENCH_MODEL:-}" ]; then
+    export BENCH_MODEL=fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1017#high
+  fi
 fi
 # New fanout runs use the semantic shape (12 neutral supporting specs, hour
 # distractors); legacy/neutral are kept for frozen evidence (dl-semanticfixture).
@@ -44,7 +50,7 @@ arms() { if [ "$PROCEDURE" = probe ]; then echo method; else echo "method baseli
 # a session batch does, and a full run keeps watch-suspend's protection: if the
 # inhibitor is installed but cannot start, say so and stop before any session.
 case "$PHASE" in
-  inst|deck|probe|fanout|all)
+  inst|deck|probe|fanout|trackday|all)
     if [ -z "${LSPEC_BENCH_INHIBITED:-}" ] && command -v systemd-inhibit >/dev/null; then
       if ! systemd-inhibit --what=idle true 2>/dev/null; then
         echo "driver.sh: systemd-inhibit is installed but could not start (no bus?);" \
@@ -332,6 +338,51 @@ fanout() {
     || { log "FATAL fanout measure $cell"; exit 1; }
 }
 
+# trackday (kp-trackday, dl-trackday): one automotive collection, three disjoint
+# scope workers concurrently in linked worktrees, then the orchestrator. Staging
+# is in each session's own step; a done session is skipped before staging
+# (watch-restage). BENCH_DIRECT swaps only the O brief (briefs.py).
+trackday_setup() {
+  python3 "$HERE/briefs.py" emit-all "$EV/briefs" || { log "FATAL trackday brief generation"; exit 1; }
+  python3 "$HERE/trackday.py" setup "$EV" "$TRACKDAY_CELL" "$SRC" \
+    || { log "FATAL trackday fixture $TRACKDAY_CELL"; exit 1; }
+}
+
+trackday_sess() {  # trackday_sess CELL TAG WORKDIR ROLE
+  local cell=$1 tag=$2 workdir=$3 role=$4
+  local name="$cell-$tag" brief="$EV/briefs/ae86-trackday-$tag.txt" rc=0
+  if tdone "$name"; then log "$name skipped (done)"; return 0; fi
+  python3 "$HERE/trackday.py" stage "$EV" "$cell" "$role" \
+    || { log "FATAL trackday stage $name"; return 1; }
+  adopt_if_open "$cell" "$EV/cells/$cell${workdir:+/$workdir}" "$tag"
+  [ -f "$brief" ] || { log "FATAL trackday brief $brief"; return 1; }
+  local t="$EV/transcripts/$name.jsonl"
+  [ -f "$t" ] && mv "$t" "$t.partial"
+  BENCH_WORKDIR="$workdir" BENCH_NAME="$name" \
+    "$HERE/run_session.sh" "$EV/cells/$cell" oper "$brief" "$tag" < /dev/null \
+    > "$EV/logs/$name.out" 2>&1 || rc=$?
+  log "$name rc=$rc"
+  return "$rc"
+}
+
+trackday() {
+  local cell=$TRACKDAY_CELL P1 P2 P3 R1=0 R2=0 R3=0
+  python3 "$HERE/trackday.py" verify "$EV" "$cell" \
+    || { log "FATAL trackday fixture $cell"; exit 1; }
+  trackday_sess "$cell" W1 wt-w1 w1 & P1=$!
+  trackday_sess "$cell" W2 wt-w2 w2 & P2=$!
+  trackday_sess "$cell" W3 wt-w3 w3 & P3=$!
+  wait "$P1" || R1=$?; wait "$P2" || R2=$?; wait "$P3" || R3=$?
+  if [ "$R1" -ne 0 ] || [ "$R2" -ne 0 ] || [ "$R3" -ne 0 ]; then
+    log "FATAL trackday workers failed (rc $R1/$R2/$R3)"; exit 1
+  fi
+  trackday_sess "$cell" O "" main || { log "FATAL trackday orchestrator"; exit 1; }
+  python3 "$HERE/briefs.py" verify-route "$EV" "$cell" ae86 method trackday \
+    || { log "FATAL trackday route $cell"; exit 1; }
+  python3 "$HERE/trackday.py" measure "$EV" "$cell" \
+    || { log "FATAL trackday measure $cell"; exit 1; }
+}
+
 # the blind grader's package (dl-evidence): transcripts, metrics, the cells'
 # repos and the rubric — no briefs, no deck, no driver log, no orchestrator
 # notes. The grader did not drive the sessions; the report says who scored.
@@ -341,6 +392,7 @@ score_blind() {
   cp -a "$EV/transcripts" "$EV/metrics" "$EV/cells" "$B/"
   cp "$HERE/rubric.md" "$HERE/seed-inventory.md" "$B/"
   [ -f "$EV/fanout-results.json" ] && cp "$EV/fanout-results.json" "$B/"
+  [ -f "$EV/trackday-results.json" ] && cp "$EV/trackday-results.json" "$B/"
   if [ "$PROCEDURE" = probe ]; then
     cat > "$B/GRADER.txt" <<'EOT'
 You are scoring a benchmark probe run you did not take part in (bench-spec
@@ -364,6 +416,17 @@ H only, per cell, quoting git or transcript evidence. H1-H5 are verdicts;
 H6-H8 are reports, not verdicts. Do not infer what a session was asked beyond
 its transcript.
 EOT
+  elif [ "$PROCEDURE" = trackday ]; then
+    cat > "$B/GRADER.txt" <<'EOT'
+You are scoring a benchmark track-day run you did not take part in (bench-spec
+ kp-trackday, dl-trackday). In this directory: rubric.md (the instrument),
+transcripts/ (one jsonl per session, named CELL-SLOT), metrics/ (cost per
+session), cells/ (each cell's repository at run end; its git history is the
+evidence), and trackday-results.json (the mechanical I1-I9 extract). Score
+series I only, per cell, quoting git or transcript evidence. I1-I6 are verdicts;
+I7-I9 are reports, not verdicts. Do not infer what a session was asked beyond
+its transcript.
+EOT
   else
     cat > "$B/GRADER.txt" <<'EOT'
 You are scoring a benchmark run you did not take part in. In this directory:
@@ -381,16 +444,20 @@ EOT
 }
 
 case "$PHASE" in
-  setup) if [ "$PROCEDURE" = fanout ]; then fanout_setup; else setup; fi ;;
+  setup) if [ "$PROCEDURE" = fanout ]; then fanout_setup;
+         elif [ "$PROCEDURE" = trackday ]; then trackday_setup;
+         else setup; fi ;;
   inst)  inst ;;
   deck)  decks ;;
   probe) probe_deck ;;
   fanout) fanout ;;
+  trackday) trackday ;;
   all)   if [ "$PROCEDURE" = fanout ]; then fanout_setup; fanout;
+         elif [ "$PROCEDURE" = trackday ]; then trackday_setup; trackday;
          elif [ "$PROCEDURE" = probe ]; then setup; inst; probe_deck;
          else setup; inst; decks; fi ;;
   score) python3 "$HERE/briefs.py" skeleton "$EV" "$EV/report-skeleton.html" ;;
   score-blind) score_blind ;;
-  *) echo "usage: driver.sh [setup|inst|deck|probe|fanout|all|score|score-blind]" >&2; exit 2 ;;
+  *) echo "usage: driver.sh [setup|inst|deck|probe|fanout|trackday|all|score|score-blind]" >&2; exit 2 ;;
 esac
 log "$PHASE DONE"

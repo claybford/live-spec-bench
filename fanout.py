@@ -1009,25 +1009,39 @@ def measure(ev, cell, strict=False):
     return result
 
 
-def start_review_owed(repo):
-    """Run start in a throwaway worktree; report whether REVIEW OWED is non-empty."""
+def start_review_owed(repo, detail=False, main=MAIN):
+    """Run start in a throwaway worktree; report whether REVIEW OWED is non-empty.
+
+    The tool has printed both `REVIEW OWED: none` and `REVIEW OWED (N)`; the
+    old parser only matched the colon form, so a nonzero count looked clean.
+    With DETAIL return (owed, count); count is None when the count is unknown.
+    """
     tmp = tempfile.mkdtemp(prefix="fanout-start-")
     try:
         git(repo, "worktree", "add", "--detach", "-q", tmp, BASE_BRANCH)
         env = dict(os.environ)
         env["LSPEC_NO_WARM"] = "1"
         r = run(
-            [sys.executable, "lspec.py", "start", MAIN],
+            [sys.executable, "lspec.py", "start", main],
             cwd=tmp,
             check=False,
             env=env,
             timeout=90,
         )
         out = r.stdout + r.stderr
-        m = re.search(r"REVIEW OWED:\s*(.*)", out)
-        return bool(m and "none" not in m.group(1).lower())
+        m = re.search(r"REVIEW OWED\s*(?:\((\d+)\)|:?\s*(.*))", out)
+        if not m:
+            return (None, None) if detail else None
+        if m.group(1) is not None:
+            count = int(m.group(1))
+            owed = count > 0
+        else:
+            rest = (m.group(2) or "").strip()
+            owed = bool(rest) and "none" not in rest.lower()
+            count = None if owed else 0
+        return (owed, count) if detail else owed
     except Exception:
-        return None
+        return (None, None) if detail else None
     finally:
         git(repo, "worktree", "remove", "--force", tmp, check=False)
         shutil.rmtree(tmp, ignore_errors=True)

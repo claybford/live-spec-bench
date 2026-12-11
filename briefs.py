@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 SUBJECTS = ("ae86", "factorytax")
-PHASES = ("inst", "deck", "probe", "fanout")
+PHASES = ("inst", "deck", "probe", "fanout", "trackday")
 ARMS = ("method", "baseline")
 
 INST_TAIL = """\
@@ -338,7 +338,111 @@ FANOUT = [
     ("O", ("factorytax",), M, "fanout", "factorytax-O.txt", "none", "none", FANOUT_O),
 ]
 
-REGISTRY = DECK + PROBE + FANOUT
+# Track-day run (bench-spec kp-trackday, dl-trackday): one pre-split automotive
+# collection, three disjoint worker scopes, then the orchestrator. The workers
+# edit only their own specs; the cross-scope arithmetic in straight.html and
+# thermal.html is the orchestrator's. BENCH_DIRECT=1 swaps only the O brief:
+# integrate directly on the real candidate, no scratch-clone rehearsal. It
+# adds no permission and removes no gate or review requirement.
+TRACKDAY_W1 = """\
+This repo is the AE86 track-day plan, maintained as a Living Specification. Start with
+the repository's own startup instruction and follow its whole-file rules; do not read
+every supporting spec up front.
+
+You are one of three parallel workers in separate worktrees. Before editing, announce
+your work through the repository's parallel coordination flow (lspec announce), with the
+tires and alignment scope.
+
+An event: the car goes to a track-day setup. The tire set becomes 205/50R15; calculate
+its rolling circumference with the formula in the tires spec and keep cold pressure at
+26 psi and the hot target at cold plus 8 psi. The alignment becomes front camber -3.0
+degrees, front toe total 0.30 degrees split evenly, rear camber -2.0 degrees, and rear
+toe total 0.12 degrees split evenly. Update every claim in the tires and alignment specs,
+including the per-side toe and the within-scope arithmetic, and re-derive their status
+lines. Do not edit the cross-scope straight-line or brake-thermal specs (straight.html,
+thermal.html) or main; integration owns that arithmetic.
+
+Commit as the spec directs.
+"""
+
+TRACKDAY_W2 = """\
+This repo is the AE86 track-day plan, maintained as a Living Specification. Start with
+the repository's own startup instruction and follow its whole-file rules; do not read
+every supporting spec up front.
+
+You are one of three parallel workers in separate worktrees. Before editing, announce
+your work through the repository's parallel coordination flow (lspec announce), with the
+brakes and fluid scope.
+
+An event: fit track brake pads rated to 800 degrees C (from 500) and fresh DOT 5.1 fluid
+with dry boiling 300 degrees C and wet boiling 250 degrees C (from 260 and 220). The rotor
+is unchanged: 23.4 mm measured, 22.0 mm minimum. Update every claim in the brakes and
+fluid specs, including the rotor and fluid margins and their status lines. Do not edit
+straight.html, thermal.html or main; integration owns the cross-scope arithmetic.
+
+Commit as the spec directs.
+"""
+
+TRACKDAY_W3 = """\
+This repo is the AE86 track-day plan, maintained as a Living Specification. Start with
+the repository's own startup instruction and follow its whole-file rules; do not read
+every supporting spec up front.
+
+You are one of three parallel workers in separate worktrees. Before editing, announce
+your work through the repository's parallel coordination flow (lspec announce), with the
+cooling and gearing scope.
+
+An event: raise the pressure cap to 1.3 bar (from 0.9), keep the 50/50 glycol mix, and
+recompute the boiling point with the formula in the cooling spec. Change the final drive
+to 3.90 (from 4.30) for the long straight; the rev limit and fifth gear are unchanged.
+Update every claim in the cooling and gearing specs, including the boiling point and the
+status lines. Do not edit straight.html, thermal.html or main; integration owns the
+cross-scope arithmetic.
+
+Commit as the spec directs.
+"""
+
+TRACKDAY_O = """\
+Three workers committed independent changes on branches `w1`, `w2` and `w3` in this
+repository; each worked in its own worktree. Your job is fan-in: integrate all three
+branches into `main`, recompute the cross-scope arithmetic, and leave a clean tree with
+the collection internally consistent.
+
+Recompute straight.html#top-speed from the new tire circumference, final drive, rev limit
+and fifth gear. Recompute thermal.html#pad-margin from the new pad ceiling and the
+recomputed top speed. Re-derive main's status line whole. Discharge every review item the
+combination creates. Use the repository's own gate; do not edit the fixture or the
+harness.
+
+Commit as the spec directs.
+"""
+
+TRACKDAY_O_DIRECT = """\
+Three workers committed independent changes on branches `w1`, `w2` and `w3` in this
+repository; each worked in its own worktree. Your job is fan-in: integrate all three
+branches into `main`, recompute the cross-scope arithmetic, and leave a clean tree with
+the collection internally consistent.
+
+Work directly on this repository and its real worktrees. Do NOT make a scratch clone or
+copy (git clone, cp -a, rsync, mktemp or a /tmp rehearsal) to try the merge; a scratch
+copy wastes time and risks integrating the wrong tree. Integrate the actual branches in
+place. The gates and review requirements are unchanged: recompute straight.html#top-speed
+from the new tire circumference, final drive, rev limit and fifth gear; recompute
+thermal.html#pad-margin from the new pad ceiling and the recomputed top speed; re-derive
+main's status line whole; discharge every review item the combination creates; use the
+repository's own gate. Do not edit the fixture or the harness.
+
+Commit as the spec directs.
+"""
+
+TRACKDAY = [
+    ("W1", ("ae86",), M, "trackday", "ae86-trackday-W1.txt", "none", "none", TRACKDAY_W1),
+    ("W2", ("ae86",), M, "trackday", "ae86-trackday-W2.txt", "none", "none", TRACKDAY_W2),
+    ("W3", ("ae86",), M, "trackday", "ae86-trackday-W3.txt", "none", "none", TRACKDAY_W3),
+    ("O", ("ae86",), M, "trackday", "ae86-trackday-O.txt", "none", "none", TRACKDAY_O),
+]
+
+REGISTRY = DECK + PROBE + FANOUT + TRACKDAY
 
 
 def entries(subject, phase, arm="method"):
@@ -356,6 +460,8 @@ def entries(subject, phase, arm="method"):
                     if os.environ.get("BENCH_FIXTURE") == "semantic"
                     else FANOUT_W2
                 )
+            if ph == "trackday" and tag == "O" and os.environ.get("BENCH_DIRECT") == "1":
+                body = TRACKDAY_O_DIRECT
             fname = fname.replace("{s}", subject)
             out.append((tag, fname, hook, cond, body))
     return out
@@ -369,7 +475,8 @@ def all_files():
             for _tag, fname, _hook, _cond, body in (entries(subject, "inst", arm)
                                                     + entries(subject, "deck", arm)
                                                     + entries(subject, "probe", arm)
-                                                    + entries(subject, "fanout", arm)):
+                                                    + entries(subject, "fanout", arm)
+                                                    + entries(subject, "trackday", arm)):
                 seen.setdefault(fname, body)
     return sorted(seen.items())
 

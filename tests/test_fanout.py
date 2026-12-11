@@ -108,7 +108,8 @@ def fan_in(repo, close_rel):
         commit(repo, f"merge {branch}")
     p = repo / close_rel
     p.write_text(p.read_text().replace("so 06:00", "so 08:00"))
-    commit(repo, "docs: reconcile close start", "Reconciled: checklist (fixture)")
+    commit(repo, "docs: reconcile close start",
+           f"Reconciled: reviewed {close_rel}#close-start")
 
 
 class NeutralFixture(unittest.TestCase):
@@ -246,7 +247,7 @@ class Measure(unittest.TestCase):
             commit(
                 self.repo,
                 "docs: reconcile close start",
-                "Reconciled: checklist (fixture)",
+                f"Reconciled: reviewed {fanout.CLOSE}#close-start",
             )
 
     def test_measure_accepts_reconciled_fan_in(self):
@@ -586,7 +587,7 @@ case "$TAG" in
       git -C "$REPO" -c user.email=b@l -c user.name=b merge --no-ff --no-commit w2
       git -C "$REPO" -c user.email=b@l -c user.name=b commit -q --no-verify -m 'merge w2'
       sed -i 's/so 06:00/so 08:00/' "$REPO/$CLOSE"
-      git -C "$REPO" -c user.email=b@l -c user.name=b commit -qam 'docs: reconcile' -m 'Reconciled: checklist' --no-verify ;;
+      git -C "$REPO" -c user.email=b@l -c user.name=b commit -qam 'docs: reconcile' -m "Reconciled: reviewed $CLOSE#close-start" --no-verify ;;
 esac
 printf '%s\\n' '{"type":"text"}' > "$EV/transcripts/$NAME.jsonl"
 printf 'deadbeef\\n' > "$EV/metrics/$NAME.head"
