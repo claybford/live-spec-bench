@@ -2,11 +2,15 @@
 """fanout.py — the deterministic fan-out/fan-in apparatus.
 
 One cell is a pre-split factorytax fixture: main carries the batch-window
-parameter, close.html carries the close-start claim and a cross-file
+parameter, one supporting spec carries the close-start claim and a cross-file
 depends-on edge to it, and two more supporting specs are find distractors.
-W1 and W2 run concurrently in linked worktrees; O merges both and reconciles
-the cross-spec claim.  No model is needed for setup, staging, checking or
-measurement.  The paid pilot uses run_session.sh as usual.
+Two shapes: legacy names close.html in main (an explicit route); neutral uses
+neutral filenames and split-row descriptions, and main names no supporting
+file, so a find is genuinely needed.  BENCH_FIXTURE selects the shape (this
+module defaults to legacy for re-measure; driver.sh defaults new runs to
+neutral).  W1 and W2 run concurrently in linked worktrees; O merges both and
+reconciles the cross-spec claim.  No model is needed for setup, staging,
+checking or measurement.  The paid pilot uses run_session.sh as usual.
 
 Commands:
   setup EV CELL [LSPEC_SRC]     create the fixture, worktrees and branches
