@@ -26,6 +26,10 @@ PHASE=${1:-all}
 # fanout: one pre-split fixture, W1+W2 concurrent, O fan-in (kp-fanout, dl-fanout).
 PROCEDURE=${BENCH_PROCEDURE:-outcome}
 FANOUT_CELL=${BENCH_FANOUT_CELL:-factorytax-fanout-1}
+# fanout's primary model is DeepSeek; BENCH_MODEL selects the GLM comparator.
+if [ "$PROCEDURE" = fanout ] && [ -z "${BENCH_MODEL:-}" ]; then
+  export BENCH_MODEL=fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1017#high
+fi
 mkdir -p "$EV/transcripts" "$EV/metrics" "$EV/logs"
 export BENCH_EV=$EV
 
