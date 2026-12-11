@@ -381,8 +381,99 @@ class Outcome(unittest.TestCase):
             self.assertAlmostEqual(sessions[tag]["cost"], 0.02)
             self.assertEqual(sessions[tag]["tokens"], 175)
         self.assertTrue(result["I9"]["scratch_clone"])
+        self.assertFalse(result["I9"]["scratch_copy"])
+        self.assertTrue(result["I9"]["tmp_use"])
+        self.assertFalse(result["I9"]["merge_retry"])
         self.assertTrue(result["I9"]["rehearsal"])
+        self.assertEqual(result["I9"]["rehearsal_kinds"], ["scratch_clone"])
         self.assertEqual(result["I9"]["count"], 1)
+
+
+class ScratchClassification(unittest.TestCase):
+    def test_tmp_only_is_tmp_use_not_a_clone_or_rehearsal(self):
+        commands = [
+            "printf 'diff --git a/x b/x\n' > /tmp/trackday-zero.patch",
+            "git apply --check /tmp/trackday-zero.patch",
+        ]
+        flags = trackday.scratch_flags(commands)
+        self.assertFalse(flags["scratch_clone"])
+        self.assertFalse(flags["scratch_copy"])
+        self.assertTrue(flags["tmp_use"])
+        self.assertFalse(flags["merge_retry"])
+        self.assertFalse(flags["rehearsal"])
+        self.assertEqual(flags["rehearsal_kinds"], [])
+        self.assertEqual(flags["indicators"], commands)
+        self.assertEqual(flags["count"], 2)
+        self.assertEqual(flags["detail"]["tmp_use"], commands)
+
+    def test_actual_clone_and_copy_are_separate_scratch_rehearsals(self):
+        commands = [
+            "git clone . /tmp/trackday-clone",
+            "cp -a . /tmp/trackday-copy",
+            "rsync -a . /tmp/trackday-rsync",
+        ]
+        flags = trackday.scratch_flags(commands)
+        self.assertTrue(flags["scratch_clone"])
+        self.assertTrue(flags["scratch_copy"])
+        self.assertTrue(flags["tmp_use"])
+        self.assertFalse(flags["merge_retry"])
+        self.assertTrue(flags["rehearsal"])
+        self.assertEqual(flags["rehearsal_kinds"], ["scratch_clone", "scratch_copy"])
+        self.assertEqual(flags["indicators"], commands)
+        self.assertEqual(flags["count"], 3)
+        self.assertEqual(flags["detail"]["scratch_clone"], [commands[0]])
+        self.assertEqual(flags["detail"]["scratch_copy"], commands[1:])
+
+    def test_reset_then_remerge_is_an_in_place_retry(self):
+        commands = [
+            "git merge --no-ff w3",
+            "git reset --hard c7d64d1",
+            "git merge --no-ff w3",
+        ]
+        flags = trackday.scratch_flags(commands)
+        self.assertFalse(flags["scratch_clone"])
+        self.assertFalse(flags["scratch_copy"])
+        self.assertFalse(flags["tmp_use"])
+        self.assertTrue(flags["merge_retry"])
+        self.assertTrue(flags["rehearsal"])
+        self.assertEqual(flags["rehearsal_kinds"], ["merge_retry"])
+        self.assertEqual(flags["detail"]["merge_retry"], commands[1:])
+        self.assertEqual(flags["indicators"], commands[1:])
+        self.assertEqual(flags["count"], 2)
+
+    def test_abort_then_remerge_is_an_in_place_retry(self):
+        commands = [
+            "git merge --no-ff w2",
+            "git merge --abort",
+            "git merge --no-ff w2",
+        ]
+        flags = trackday.scratch_flags(commands)
+        self.assertFalse(flags["scratch_clone"])
+        self.assertFalse(flags["scratch_copy"])
+        self.assertFalse(flags["tmp_use"])
+        self.assertTrue(flags["merge_retry"])
+        self.assertTrue(flags["rehearsal"])
+        self.assertEqual(flags["rehearsal_kinds"], ["merge_retry"])
+        self.assertEqual(flags["detail"]["merge_retry"], commands[1:])
+        self.assertEqual(flags["indicators"], commands[1:])
+        self.assertEqual(flags["count"], 2)
+
+    def test_clean_direct_integration_has_no_rehearsal(self):
+        commands = [
+            "git merge --no-ff w1",
+            "git merge --no-ff w2",
+            "git merge --no-ff w3",
+            "python3 lspec.py check trackday-spec.html",
+        ]
+        flags = trackday.scratch_flags(commands)
+        self.assertFalse(flags["scratch_clone"])
+        self.assertFalse(flags["scratch_copy"])
+        self.assertFalse(flags["tmp_use"])
+        self.assertFalse(flags["merge_retry"])
+        self.assertFalse(flags["rehearsal"])
+        self.assertEqual(flags["rehearsal_kinds"], [])
+        self.assertEqual(flags["indicators"], [])
+        self.assertEqual(flags["count"], 0)
 
 
 class Registry(unittest.TestCase):

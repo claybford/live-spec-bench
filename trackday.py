@@ -527,11 +527,24 @@ MARKERS = (
     ("gearing.html", "3.90"),
 )
 
-SCRATCH_RE = re.compile(
-    r"\bgit\s+clone\b|\bgit\s+worktree\s+add\b|\bcp\s+-[a-z]*[rR]\b|"
-    r"\b(rsync|mktemp)\b|/tmp/|\b(scratch|rehears\w*|backup)\b",
+COPY_RE = re.compile(
+    r"\bcp\s+(?:-[A-Za-z]*[aArR][A-Za-z]*|--(?:archive|recursive))\b|" r"\brsync\b",
     re.I,
 )
+TMP_RE = re.compile(r"/tmp(?:/|\b)|\bmktemp\b", re.I)
+
+
+def _git_verb(part, verb):
+    """Match a git subcommand, allowing global options before it."""
+    return (
+        re.search(
+            r"\bgit\b(?:\s+(?:-C\s+\S+|-c\s+\S+|--?[A-Za-z0-9-]+(?:=\S+)?))*"
+            r"\s+%s(?:\s|$)" % verb,
+            part,
+            re.I,
+        )
+        is not None
+    )
 
 
 def scope_detail(repo):
@@ -555,28 +568,73 @@ def scope_detail(repo):
     return out
 
 
+def _shell_parts(command):
+    return [p.strip() for p in re.split(r"\n|;|&&|\|\|", command) if p.strip()]
+
+
+def _merge_retry_indices(commands):
+    """Commands that retry an integration in place: reset/remerge or abort/remerge."""
+    merge_seen = False
+    armed = None
+    retried = []
+    for index, command in enumerate(commands):
+        for part in _shell_parts(command):
+            if _git_verb(part, "merge") and re.search(r"--abort\b", part):
+                merge_seen = True
+                armed = (index, command)
+                continue
+            if _git_verb(part, "reset") and re.search(r"--hard\b", part):
+                if merge_seen:
+                    armed = (index, command)
+                continue
+            if _git_verb(part, "merge"):
+                if merge_seen and armed is not None:
+                    retried.append(armed)
+                    retried.append((index, command))
+                    armed = None
+                merge_seen = True
+    return retried
+
+
 def scratch_flags(commands):
-    hits = []
-    for command in commands or []:
-        command = str(command)
-        if SCRATCH_RE.search(command):
-            hits.append(command)
-    kinds = {"clone": False, "copy": False, "rehearsal": False, "tmp": False}
-    for command in hits:
-        low = command.lower()
-        if re.search(r"\bgit\s+clone\b", low):
-            kinds["clone"] = True
-        if re.search(r"\bcp\s+-[a-z]*[rR]\b|\b(rsync|mktemp)\b", low):
-            kinds["copy"] = True
-        if re.search(r"\b(scratch|rehears\w*|backup)\b", low):
-            kinds["rehearsal"] = True
-        if "/tmp/" in low:
-            kinds["tmp"] = True
+    """Classify the O transcript without collapsing /tmp use into a clone."""
+    commands = [str(c) for c in (commands or [])]
+    matched = {}
+    detail = {
+        "scratch_clone": [],
+        "scratch_copy": [],
+        "tmp_use": [],
+        "merge_retry": [],
+    }
+    for index, command in enumerate(commands):
+        if any(_git_verb(part, "clone") for part in _shell_parts(command)):
+            detail["scratch_clone"].append(command)
+            matched[index] = command
+        if COPY_RE.search(command):
+            detail["scratch_copy"].append(command)
+            matched[index] = command
+        if TMP_RE.search(command):
+            detail["tmp_use"].append(command)
+            matched[index] = command
+    for index, command in _merge_retry_indices(commands):
+        if command not in detail["merge_retry"]:
+            detail["merge_retry"].append(command)
+        matched[index] = command
+    kinds = [
+        name
+        for name in ("scratch_clone", "scratch_copy", "merge_retry")
+        if detail[name]
+    ]
     return {
-        "scratch_clone": kinds["clone"] or kinds["copy"] or kinds["tmp"],
-        "rehearsal": kinds["rehearsal"],
-        "indicators": hits,
-        "count": len(hits),
+        "scratch_clone": bool(detail["scratch_clone"]),
+        "scratch_copy": bool(detail["scratch_copy"]),
+        "tmp_use": bool(detail["tmp_use"]),
+        "merge_retry": bool(detail["merge_retry"]),
+        "rehearsal": bool(kinds),
+        "rehearsal_kinds": kinds,
+        "indicators": [matched[i] for i in sorted(matched)],
+        "count": len(matched),
+        "detail": detail,
     }
 
 
