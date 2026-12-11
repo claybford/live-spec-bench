@@ -733,9 +733,15 @@ def named_supporting(text, supporting):
 
 
 def rank_of(text, needle):
-    for i, line in enumerate((text or "").splitlines(), 1):
-        if needle in line:
-            return i
+    """The numbered rank of NEEDLE in a find/pick list, else None.
+
+    `lspec find` prints a ranked list ("  1. intake.html  (0.83)"); an output
+    line index is not a rank, so only the number is scored.
+    """
+    for line in (text or "").splitlines():
+        m = re.match(r"\s*(\d+)\.\s+" + re.escape(needle) + r"\b", line)
+        if m:
+            return int(m.group(1))
     return None
 
 

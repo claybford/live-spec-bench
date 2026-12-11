@@ -335,6 +335,16 @@ class Measure(unittest.TestCase):
         self.assertTrue(result["H7"]["opportunity"])
         self.assertEqual(result["H7"]["supporting_count"], 12)
 
+    def test_find_rank_is_the_number_not_the_output_line(self):
+        self.assertEqual(
+            fanout.rank_of("FIND header\n  1. close.html  (0.83)\n", "close.html"), 1
+        )
+        self.assertEqual(
+            fanout.rank_of("  1. a.html\n  2. close.html  (0.80)\n", "close.html"), 2
+        )
+        # an unranked list has no rank; do not call its line index a rank
+        self.assertIsNone(fanout.rank_of("reports.html\nclose.html\n", "close.html"))
+
     def test_h7_reports_the_discovery_route(self):
         self.fan_in(fix=True)
         (self.ev / "transcripts").mkdir(parents=True, exist_ok=True)
@@ -364,7 +374,7 @@ class Measure(unittest.TestCase):
                 {
                     "command": 'python3 lspec.py --main factorytax-spec.html find "close start"'
                 },
-                "reports.html\nclose.html\nschedule.html\n",
+                "  1. reports.html  (0.90)\n  2. close.html  (0.88)\n  3. schedule.html  (0.80)\n",
             ),
             tool(
                 1600,
