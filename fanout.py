@@ -4,11 +4,12 @@
 One cell is a pre-split factorytax fixture: main carries the batch-window
 parameter, one supporting spec carries the close-start claim and a cross-file
 depends-on edge to it, and two more supporting specs are find distractors.
-Two shapes: legacy names close.html in main (an explicit route); neutral uses
-neutral filenames and split-row descriptions, and main names no supporting
-file, so a find is genuinely needed.  BENCH_FIXTURE selects the shape (this
-module defaults to legacy for re-measure; driver.sh defaults new runs to
-neutral).  W1 and W2 run concurrently in linked worktrees; O merges both and
+Three shapes: legacy names close.html in main (an explicit route); neutral
+hides it behind three neutral supporting specs; semantic adds twelve neutral
+specs with hour/schedule distractors, and only W2's brief paraphrases the
+event.  BENCH_FIXTURE selects the shape (this module defaults to legacy for
+direct calls and re-measure; driver.sh defaults new runs to semantic).  W1
+and W2 run concurrently in linked worktrees; O merges both and
 reconciles the cross-spec claim.  No model is needed for setup, staging,
 checking or measurement.  The paid pilot uses run_session.sh as usual.
 
