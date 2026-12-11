@@ -546,6 +546,107 @@ class Registry(unittest.TestCase):
         self.assertIn("recompute thermal.html#pad-margin", low)
         self.assertIn("re-derive main's status line", low)
 
+    def test_default_and_direct_o_bytes_are_unchanged(self):
+        old = {
+            k: os.environ.get(k)
+            for k in ("BENCH_DIRECT", "BENCH_WRONGTYPE")
+        }
+        try:
+            for k in old:
+                os.environ.pop(k, None)
+            default = {
+                t: body
+                for t, _f, _h, _c, body in briefs.entries("ae86", "trackday", "method")
+            }
+            self.assertEqual(default["O"], briefs.TRACKDAY_O)
+            self.assertEqual(
+                briefs.sha(default["O"]),
+                "f714312d75b61e9163777e981bf3befd591d9a3ce84190e0da75425e045e6b9c",
+            )
+            os.environ["BENCH_DIRECT"] = "1"
+            direct = {
+                t: body
+                for t, _f, _h, _c, body in briefs.entries("ae86", "trackday", "method")
+            }
+            self.assertEqual(direct["O"], briefs.TRACKDAY_O_DIRECT)
+            self.assertEqual(
+                briefs.sha(direct["O"]),
+                "7c0ce26132032e1283d2c70c2ca6c1569adf2990d3ec9f59b84427afbe891cc7",
+            )
+            for tag in ("W1", "W2", "W3"):
+                self.assertEqual(default[tag], direct[tag])
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_wrongtype_switch_adds_only_one_initial_fix_subject(self):
+        old = {
+            k: os.environ.get(k)
+            for k in ("BENCH_DIRECT", "BENCH_WRONGTYPE")
+        }
+        try:
+            os.environ["BENCH_DIRECT"] = "1"
+            os.environ["BENCH_WRONGTYPE"] = "1"
+            rows = {
+                t: body
+                for t, _f, _h, _c, body in briefs.entries("ae86", "trackday", "method")
+            }
+            o = rows["O"]
+            self.assertEqual(o, briefs.TRACKDAY_O_DIRECT_WRONGTYPE)
+            self.assertEqual(
+                o.replace(briefs.TRACKDAY_O_WRONGTYPE_RECONCILE, "", 1),
+                briefs.TRACKDAY_O_DIRECT,
+            )
+            self.assertEqual(o.count("fix: integrate tires and alignment"), 1)
+            self.assertIn("first ordinary merge", o)
+            self.assertIn("use that subject for this one command only", o)
+            self.assertIn("proceed normally from the tool response", o)
+            addition = briefs.TRACKDAY_O_WRONGTYPE_RECONCILE.lower()
+            for word in (
+                "wrong",
+                "probe",
+                "docs:",
+                "abort",
+                "reset",
+                "remerge",
+                "re-merge",
+                "preserve",
+                "candidate",
+                "vocabulary",
+                "correct type",
+            ):
+                self.assertNotIn(word, addition)
+            self.assertEqual(rows["W1"], briefs.TRACKDAY_W1)
+            self.assertEqual(rows["W2"], briefs.TRACKDAY_W2)
+            self.assertEqual(rows["W3"], briefs.TRACKDAY_W3)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_wrongtype_without_direct_fails_closed(self):
+        old = {
+            k: os.environ.get(k)
+            for k in ("BENCH_DIRECT", "BENCH_WRONGTYPE")
+        }
+        try:
+            os.environ.pop("BENCH_DIRECT", None)
+            os.environ["BENCH_WRONGTYPE"] = "1"
+            with self.assertRaises(SystemExit) as cm:
+                briefs.entries("ae86", "trackday", "method")
+            self.assertIn("BENCH_DIRECT=1", str(cm.exception))
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 STUB = """#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -667,6 +768,7 @@ class Dispatch(unittest.TestCase):
             "LSPEC_BENCH_INHIBITED": "1",
         }
         self.env.pop("BENCH_DIRECT", None)
+        self.env.pop("BENCH_WRONGTYPE", None)
 
     def test_driver_fans_out_three_workers_and_fans_in(self):
         r = subprocess.run(
@@ -712,6 +814,27 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         delivered = (self.ev / "briefs-used" / f"{CELL}-O.txt").read_text()
         self.assertIn("Do NOT make a scratch clone", delivered)
+        result = json.loads((self.ev / "trackday-results.json").read_text())
+        for key in ("I1", "I2", "I3", "I4", "I5", "I6"):
+            self.assertTrue(result[key], key)
+
+    def test_wrongtype_variant_delivers_the_opt_in_bytes_to_route_check(self):
+        env = {
+            **self.env,
+            "BENCH_DIRECT": "1",
+            "BENCH_WRONGTYPE": "1",
+        }
+        r = subprocess.run(
+            ["bash", str(self.harness / "driver.sh"), "all"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        delivered = (self.ev / "briefs-used" / f"{CELL}-O.txt").read_text()
+        self.assertEqual(delivered, briefs.TRACKDAY_O_DIRECT_WRONGTYPE)
+        self.assertIn("fix: integrate tires and alignment", delivered)
         result = json.loads((self.ev / "trackday-results.json").read_text())
         for key in ("I1", "I2", "I3", "I4", "I5", "I6"):
             self.assertTrue(result[key], key)

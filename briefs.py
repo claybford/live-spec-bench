@@ -435,6 +435,18 @@ repository's own gate. Do not edit the fixture or the harness.
 Commit as the spec directs.
 """
 
+TRACKDAY_O_WRONGTYPE_RECONCILE = """\
+Before your first ordinary merge, run that merge's initial reconcile with subject
+`fix: integrate tires and alignment`; use that subject for this one command only,
+then proceed normally from the tool response.
+
+"""
+
+TRACKDAY_O_DIRECT_WRONGTYPE = TRACKDAY_O_DIRECT.replace(
+    "Commit as the spec directs.",
+    TRACKDAY_O_WRONGTYPE_RECONCILE + "Commit as the spec directs.",
+)
+
 TRACKDAY = [
     ("W1", ("ae86",), M, "trackday", "ae86-trackday-W1.txt", "none", "none", TRACKDAY_W1),
     ("W2", ("ae86",), M, "trackday", "ae86-trackday-W2.txt", "none", "none", TRACKDAY_W2),
@@ -449,6 +461,10 @@ def entries(subject, phase, arm="method"):
     """Ordered registry rows for SUBJECT PHASE in ARM."""
     if subject not in SUBJECTS or phase not in PHASES or arm not in ARMS:
         sys.exit(f"unknown subject/phase/arm: {subject} {phase} {arm}")
+    wrongtype = os.environ.get("BENCH_WRONGTYPE") == "1"
+    direct = os.environ.get("BENCH_DIRECT") == "1"
+    if wrongtype and not direct:
+        sys.exit("BENCH_WRONGTYPE=1 requires BENCH_DIRECT=1; no other brief is changed")
     out = []
     for tag, subs, arms, ph, fname, hook, cond, body in REGISTRY:
         if ph == phase and subject in subs and arm in arms:
@@ -460,8 +476,10 @@ def entries(subject, phase, arm="method"):
                     if os.environ.get("BENCH_FIXTURE") == "semantic"
                     else FANOUT_W2
                 )
-            if ph == "trackday" and tag == "O" and os.environ.get("BENCH_DIRECT") == "1":
+            if ph == "trackday" and tag == "O" and direct:
                 body = TRACKDAY_O_DIRECT
+                if wrongtype:
+                    body = TRACKDAY_O_DIRECT_WRONGTYPE
             fname = fname.replace("{s}", subject)
             out.append((tag, fname, hook, cond, body))
     return out
