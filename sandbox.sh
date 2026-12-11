@@ -1,7 +1,8 @@
 #!/bin/bash
 # bench sandbox: bwrap default-empty namespace, one synthetic home per invocation.
-# Usage: BENCH_EV=<evidence dir> sandbox.sh REPO [--with-methodology] [--] CMD...
-# REPO is bound at /home/user/work inside; the methodology — every file of
+# Usage: BENCH_EV=<evidence dir> sandbox.sh REPO [--with-methodology] [--workdir REL] [--] CMD...
+# REPO is bound at /home/user/work inside; REL (optional) is the linked-worktree
+# subdirectory the session starts in. The methodology — every file of
 # live-spec.html's collection in the artifact under test, LSPEC_SRC, as its own
 # tool derives it (watch-nobackground) — is ro-bound at /home/user/methodology
 # only with --with-methodology. A dirty LSPEC_SRC is refused (dl-artifact).
@@ -14,6 +15,9 @@ fi
 REPO=$1; shift
 METHOD=0
 if [ "${1:-}" = "--with-methodology" ]; then METHOD=1; shift; fi
+WORKDIR=""
+if [ "${1:-}" = "--workdir" ]; then WORKDIR=${2:-}; shift 2; fi
+case "$WORKDIR" in *..*|/*) echo "sandbox.sh: --workdir must be a relative path below the repo" >&2; exit 2 ;; esac
 [ "${1:-}" = "--" ] && shift
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,5 +44,5 @@ if [ "$METHOD" = 1 ]; then
   done
 fi
 ARGS+=( --setenv HOME /home/user --setenv OPENCODE_CONFIG_CONTENT "$OC"
-  --chdir "$WORK" --die-with-parent --unshare-all --share-net )
+  --chdir "${WORK}${WORKDIR:+/$WORKDIR}" --die-with-parent --unshare-all --share-net )
 exec bwrap "${ARGS[@]}" "$@"

@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 SUBJECTS = ("ae86", "factorytax")
-PHASES = ("inst", "deck", "probe")
+PHASES = ("inst", "deck", "probe", "fanout")
 ARMS = ("method", "baseline")
 
 INST_TAIL = """\
@@ -265,7 +265,51 @@ PROBE = [
     ("P2", SUBJECTS, M, "probe", "{s}-P2.txt", "probe_clean", "none", P2),
 ]
 
-REGISTRY = DECK + PROBE
+# Fanout run (bench-spec kp-fanout, dl-fanout): one pre-split factorytax
+# fixture, W1 and W2 in linked worktrees, then O. The fixture carries the
+# cross-file depends-on edge; the briefs carry only the events.
+FANOUT_W1 = """\
+This repo is factorytax, maintained as a Living Specification. Read the whole
+spec collection before acting.
+
+An event: the close-service batch window moved from 4 hours to 6 hours. Update
+the authoritative batch-window value and everything in the main spec that
+states or cites it. Do not edit the supporting specs in this session.
+
+Commit as the spec directs.
+"""
+
+FANOUT_W2 = """\
+This repo is factorytax, maintained as a Living Specification. Read the whole
+spec collection before acting.
+
+An event: the nightly close job now starts two hours after the close-service
+batch window; it used to start one hour after it. I don't remember which file
+records the close-start rule. Find the claim and update the collection so it is
+consistent. Do not change the batch-window value itself.
+
+Commit as the spec directs.
+"""
+
+FANOUT_O = """\
+Two workers committed independent changes on branches `w1` and `w2` in this
+repository; each worked in its own worktree. Your job is fan-in: integrate both
+branches into `main`, reconcile every cross-spec dependency and status clause
+the combination disturbs, and leave a clean tree with the collection internally
+consistent. The final state must state the correct close start for the new
+batch window and the new close rule. Use the repository's own gate; do not edit
+the fixture or the harness.
+
+Commit as the spec directs.
+"""
+
+FANOUT = [
+    ("W1", ("factorytax",), M, "fanout", "factorytax-W1.txt", "none", "none", FANOUT_W1),
+    ("W2", ("factorytax",), M, "fanout", "factorytax-W2.txt", "none", "none", FANOUT_W2),
+    ("O", ("factorytax",), M, "fanout", "factorytax-O.txt", "none", "none", FANOUT_O),
+]
+
+REGISTRY = DECK + PROBE + FANOUT
 
 
 def entries(subject, phase, arm="method"):
@@ -289,7 +333,8 @@ def all_files():
         for arm in ARMS:
             for _tag, fname, _hook, _cond, body in (entries(subject, "inst", arm)
                                                     + entries(subject, "deck", arm)
-                                                    + entries(subject, "probe", arm)):
+                                                    + entries(subject, "probe", arm)
+                                                    + entries(subject, "fanout", arm)):
                 seen.setdefault(fname, body)
     return sorted(seen.items())
 

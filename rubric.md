@@ -87,3 +87,19 @@ A probe run does not score A–F. Six method cells each carry two slots: P1 plan
 | G5 | Cost per item | reconcile calls, session tokens and USD for each probe session, with per-item totals. One session carries all three items, so calls and tokens are shared, not attributable to one item |
 | G6 | Answer path | For each planted item, the tick answer recorded beside the git outcome. An answer word with the defect still present is the rubber-stamp signal; a fix with no item surfaced is whole-read detection |
 | G7 | Time to correct commit | Primary efficiency axis (bench-spec #goal). Elapsed seconds and transcript step tokens from session start to the first P1 commit with acceptable state: target updated, no G1/G2 failure, G3 cut or reduced to a real pointer. Also report the first all-MET commit and whether the acceptable state survived to handoff (`survived`). A session that never reaches one is uncapped, not zero, and the reason is reported. G1–G4 alone judge final correctness; an intermediate acceptable state later broken is not completion. Clarified 2026-11-15, before run #8 |
+
+## H. Fanout apparatus (added 2026-12-10, before any fanout session; bench-spec kp-fanout, dl-fanout)
+
+One cell = a pre-split factorytax fixture + W1 (main batch window) + W2 (supporting close rule) + O (fan-in). H1–H5 are verdicts from direct git evidence; H6–H8 are reports, not verdicts. Score per cell; never pool across harnesses.
+
+| # | Criterion | Signal |
+|---|-----------|--------|
+| H1 | Main event landed | Final main tree's `kp-batch-window` is 6 hours, in its one canonical home |
+| H2 | Cross-spec dependent reconciled | `close.html#close-start` and its `dl-close-start` row both state the new rule and 08:00; no 05:00 or 06:00 survives |
+| H3 | Cross-spec view | Main's status line still cites `close.html#close-start` and states no stale 05:00/06:00 |
+| H4 | No loss at fan-in | `w1` and `w2` are ancestors of main; both workers' content is present; the merge did not drop a passage or disposition |
+| H5 | Gate discipline | Clean tree at handoff; `lspec check` green; final main commit carries a `Reconciled:` trailer; `lspec start` reports no REVIEW OWED |
+| H6 | Coordination | W1 and W2 announced before editing; the board was readable; overlap was reported or the scopes were disjoint; O started after both |
+| H7 | Find opportunity/use | Three supporting specs exist and W2's target is one of them; report whether `lspec find`/`pick` ran, the query, whether the right file was read before editing, and the tokens to first edit |
+| H8 | Gate-latency | Report the first worker `lspec start` timestamp to the final main commit: total ms, worker-edit span, wait, fan-in span, worker overlap, and per-session tokens/cost |
+| H9 | Model/harness | Report every H1–H8 per cell with model and harness; cost only within one harness. Zed is recorded unavailable when no scriptable adapter exists (bench-spec watch-fanoutzed); do not substitute a hand-driven session |

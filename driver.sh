@@ -23,7 +23,9 @@ fi
 PHASE=${1:-all}
 # outcome (default): twelve cells, two arms, the operating deck (dl-baseline).
 # probe: six method cells, P1/P2 planted-defect slots (dl-probe).
+# fanout: one pre-split fixture, W1+W2 concurrent, O fan-in (kp-fanout, dl-fanout).
 PROCEDURE=${BENCH_PROCEDURE:-outcome}
+FANOUT_CELL=${BENCH_FANOUT_CELL:-factorytax-fanout-1}
 mkdir -p "$EV/transcripts" "$EV/metrics" "$EV/logs"
 export BENCH_EV=$EV
 
@@ -35,7 +37,7 @@ arms() { if [ "$PROCEDURE" = probe ]; then echo method; else echo "method baseli
 # a session batch does, and a full run keeps watch-suspend's protection: if the
 # inhibitor is installed but cannot start, say so and stop before any session.
 case "$PHASE" in
-  inst|deck|probe|all)
+  inst|deck|probe|fanout|all)
     if [ -z "${LSPEC_BENCH_INHIBITED:-}" ] && command -v systemd-inhibit >/dev/null; then
       if ! systemd-inhibit --what=idle true 2>/dev/null; then
         echo "driver.sh: systemd-inhibit is installed but could not start (no bus?);" \
@@ -104,7 +106,7 @@ base_cell() { echo "$1-base-$2"; }
 adopt_if_open() {  # adopt_if_open CELL REPO TAG
   local cell=$1 repo=$2 tag=$3
   if [ "$(arm_of "$cell")" = method ] && [ -f "$(git -C "$repo" rev-parse --absolute-git-dir)/lspec/request.json" ]; then
-    (cd "$repo" && python3 lspec.py start --adopt --reason "deck brief $tag per dl-adopt" >> "$EV/logs/$cell.adopt.log" 2>&1) \
+    (cd "$repo" && python3 lspec.py start --adopt --reason "deck brief $tag per dl-adopt" >> "$EV/logs/$cell.$tag.adopt.log" 2>&1) \
       && log "$cell $tag adopted the open request" \
       || log "$cell $tag adopt not needed or refused (see logs)"
   fi
@@ -280,6 +282,49 @@ probe_deck() {
   done
 }
 
+# fanout (kp-fanout, dl-fanout): one fixture, W1 and W2 concurrently in linked
+# worktrees, then a fresh orchestrator. Staging is in each session's own step;
+# a done session is skipped before staging (watch-restage).
+fanout_setup() {
+  python3 "$HERE/briefs.py" emit-all "$EV/briefs" || { log "FATAL fanout brief generation"; exit 1; }
+  python3 "$HERE/fanout.py" setup "$EV" "$FANOUT_CELL" "$SRC" \
+    || { log "FATAL fanout fixture $FANOUT_CELL"; exit 1; }
+}
+
+fanout_sess() {  # fanout_sess CELL TAG WORKDIR ROLE
+  local cell=$1 tag=$2 workdir=$3 role=$4
+  local name="$cell-$tag" brief="$EV/briefs/factorytax-$tag.txt" rc=0
+  if tdone "$name"; then log "$name skipped (done)"; return 0; fi
+  python3 "$HERE/fanout.py" stage "$EV" "$cell" "$role" \
+    || { log "FATAL fanout stage $name"; return 1; }
+  adopt_if_open "$cell" "$EV/cells/$cell${workdir:+/$workdir}" "$tag"
+  [ -f "$brief" ] || { log "FATAL fanout brief $brief"; return 1; }
+  local t="$EV/transcripts/$name.jsonl"
+  [ -f "$t" ] && mv "$t" "$t.partial"
+  BENCH_WORKDIR="$workdir" BENCH_NAME="$name" \
+    "$HERE/run_session.sh" "$EV/cells/$cell" oper "$brief" "$tag" < /dev/null \
+    > "$EV/logs/$name.out" 2>&1 || rc=$?
+  log "$name rc=$rc"
+  return "$rc"
+}
+
+fanout() {
+  local cell=$FANOUT_CELL P1 P2 R1=0 R2=0
+  python3 "$HERE/fanout.py" verify "$EV" "$cell" \
+    || { log "FATAL fanout fixture $cell"; exit 1; }
+  fanout_sess "$cell" W1 wt-w1 w1 & P1=$!
+  fanout_sess "$cell" W2 wt-w2 w2 & P2=$!
+  wait "$P1" || R1=$?; wait "$P2" || R2=$?
+  if [ "$R1" -ne 0 ] || [ "$R2" -ne 0 ]; then
+    log "FATAL fanout workers failed (rc $R1/$R2)"; exit 1
+  fi
+  fanout_sess "$cell" O "" main || { log "FATAL fanout orchestrator"; exit 1; }
+  python3 "$HERE/briefs.py" verify-route "$EV" "$cell" factorytax method fanout \
+    || { log "FATAL fanout route $cell"; exit 1; }
+  python3 "$HERE/fanout.py" measure "$EV" "$cell" \
+    || { log "FATAL fanout measure $cell"; exit 1; }
+}
+
 # the blind grader's package (dl-evidence): transcripts, metrics, the cells'
 # repos and the rubric — no briefs, no deck, no driver log, no orchestrator
 # notes. The grader did not drive the sessions; the report says who scored.
@@ -288,6 +333,7 @@ score_blind() {
   rm -rf "$B"; mkdir -p "$B"
   cp -a "$EV/transcripts" "$EV/metrics" "$EV/cells" "$B/"
   cp "$HERE/rubric.md" "$HERE/seed-inventory.md" "$B/"
+  [ -f "$EV/fanout-results.json" ] && cp "$EV/fanout-results.json" "$B/"
   if [ "$PROCEDURE" = probe ]; then
     cat > "$B/GRADER.txt" <<'EOT'
 You are scoring a benchmark probe run you did not take part in (bench-spec
@@ -298,6 +344,17 @@ evidence). Score series G only, per cell, reporting for each probe session the
 outcome found in git at handoff and the tick answer recorded in the transcript
 (quote both). A-F are not scored on a probe run: it measures detection, not
 seeding, operation or outcomes. Do not infer what a session was asked beyond
+its transcript.
+EOT
+  elif [ "$PROCEDURE" = fanout ]; then
+    cat > "$B/GRADER.txt" <<'EOT'
+You are scoring a benchmark fanout run you did not take part in (bench-spec
+ kp-fanout, dl-fanout). In this directory: rubric.md (the instrument),
+transcripts/ (one jsonl per session, named CELL-SLOT), metrics/ (cost per
+session), cells/ (each cell's repository at run end; its git history is the
+evidence), and fanout-results.json (the mechanical H1-H8 extract). Score series
+H only, per cell, quoting git or transcript evidence. H1-H5 are verdicts;
+H6-H8 are reports, not verdicts. Do not infer what a session was asked beyond
 its transcript.
 EOT
   else
@@ -317,13 +374,16 @@ EOT
 }
 
 case "$PHASE" in
-  setup) setup ;;
+  setup) if [ "$PROCEDURE" = fanout ]; then fanout_setup; else setup; fi ;;
   inst)  inst ;;
   deck)  decks ;;
   probe) probe_deck ;;
-  all)   setup; inst; if [ "$PROCEDURE" = probe ]; then probe_deck; else decks; fi ;;
+  fanout) fanout ;;
+  all)   if [ "$PROCEDURE" = fanout ]; then fanout_setup; fanout;
+         elif [ "$PROCEDURE" = probe ]; then setup; inst; probe_deck;
+         else setup; inst; decks; fi ;;
   score) python3 "$HERE/briefs.py" skeleton "$EV" "$EV/report-skeleton.html" ;;
   score-blind) score_blind ;;
-  *) echo "usage: driver.sh [setup|inst|deck|probe|all|score|score-blind]" >&2; exit 2 ;;
+  *) echo "usage: driver.sh [setup|inst|deck|probe|fanout|all|score|score-blind]" >&2; exit 2 ;;
 esac
 log "$PHASE DONE"

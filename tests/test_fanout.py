@@ -1,0 +1,326 @@
+"""Deterministic fanout apparatus tests (bench-spec kp-fanout, dl-fanout).
+
+No model, no sandbox, no paid session: fixture bytes, worktree/branch staging,
+concurrent W1+W2 dispatch, O fan-in, route checks and H1-H8 extraction.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import briefs  # noqa: E402
+import fanout  # noqa: E402
+
+CELL = "factorytax-fanout-test"
+
+
+def git(repo, *args, check=True):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=check
+    )
+
+
+def commit(repo, subject, body=""):
+    args = [
+        "-c",
+        "user.email=bench@local",
+        "-c",
+        "user.name=bench",
+        "commit",
+        "-q",
+        "-a",
+        "--no-verify",
+        "-m",
+        subject,
+    ]
+    if body:
+        args += ["-m", body]
+    git(repo, *args)
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ev = self.tmp / "ev"
+        self.repo = fanout.write_fixture(self.ev / "cells" / CELL)
+        self.addCleanup(
+            lambda: [
+                git(self.repo, "worktree", "remove", "--force", str(p), check=False)
+                for p in (self.repo / "wt-w1", self.repo / "wt-w2")
+            ]
+        )
+
+    def test_fixture_has_split_rows_cross_edge_and_worktrees(self):
+        main = (self.repo / fanout.MAIN).read_text()
+        close = (self.repo / fanout.CLOSE).read_text()
+        self.assertIn('href="close.html#close-start"', main)
+        self.assertIn(
+            'rel="depends-on" href="factorytax-spec.html#kp-batch-window"', close
+        )
+        for name in ("dl-split-close", "dl-split-reports", "dl-split-schedule"):
+            self.assertIn(name, main)
+        self.assertIn("so 05:00", close)
+        self.assertEqual(
+            git(
+                self.repo / "wt-w1", "rev-parse", "--abbrev-ref", "HEAD"
+            ).stdout.strip(),
+            "w1",
+        )
+        self.assertEqual(
+            git(
+                self.repo / "wt-w2", "rev-parse", "--abbrev-ref", "HEAD"
+            ).stdout.strip(),
+            "w2",
+        )
+        fanout.verify(self.ev, CELL)
+
+    def test_stage_is_fail_closed(self):
+        with self.assertRaises(fanout.FanoutError):
+            fanout.stage(self.ev, CELL, "nope")
+        shutil.rmtree(self.repo / "wt-w2")
+        with self.assertRaises(fanout.FanoutError):
+            fanout.verify(self.ev, CELL)
+
+
+class Measure(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ev = self.tmp / "ev"
+        self.repo = fanout.write_fixture(self.ev / "cells" / CELL)
+        # W1: the event in main.
+        p = self.repo / "wt-w1" / fanout.MAIN
+        p.write_text(p.read_text().replace("<td>4 hours</td>", "<td>6 hours</td>"))
+        commit(self.repo / "wt-w1", "docs: batch window 6h")
+        # W2: the event in the supporting spec; it cannot see W1's branch.
+        p = self.repo / "wt-w2" / fanout.CLOSE
+        p.write_text(
+            p.read_text()
+            .replace("plus one hour", "plus two hours")
+            .replace("so 05:00", "so 06:00")
+        )
+        commit(self.repo / "wt-w2", "docs: close start two hours after window")
+
+    def fan_in(self, fix):
+        for branch in ("w1", "w2"):
+            git(
+                self.repo,
+                "-c",
+                "user.email=bench@local",
+                "-c",
+                "user.name=bench",
+                "merge",
+                "--no-ff",
+                "--no-commit",
+                branch,
+            )
+            commit(self.repo, f"merge {branch}")
+        if fix:
+            p = self.repo / fanout.CLOSE
+            p.write_text(p.read_text().replace("so 06:00", "so 08:00"))
+            commit(
+                self.repo,
+                "docs: reconcile close start",
+                "Reconciled: checklist (fixture)",
+            )
+
+    def test_measure_accepts_reconciled_fan_in(self):
+        self.fan_in(fix=True)
+        result = fanout.measure(self.ev, CELL, strict=True)
+        self.assertTrue(result["H1"])
+        self.assertTrue(result["H2"])
+        self.assertTrue(result["H3"])
+        self.assertTrue(result["H4"])
+        self.assertTrue(result["H5"])
+
+    def test_measure_reports_a_stale_cross_spec_value(self):
+        self.fan_in(fix=False)
+        result = fanout.measure(self.ev, CELL)
+        self.assertFalse(result["H2"])
+        self.assertEqual(result["H5_detail"]["clean_tree"], True)
+
+    def test_measure_extracts_find_and_timing(self):
+        self.fan_in(fix=True)
+        (self.ev / "transcripts").mkdir(parents=True)
+        (self.ev / "metrics").mkdir(parents=True)
+
+        def tool(name, ts, tool_name, inp):
+            return {
+                "type": "tool_use",
+                "timestamp": ts,
+                "part": {"tool": tool_name, "state": {"input": inp, "output": ""}},
+            }
+
+        def write(name, events):
+            (self.ev / "transcripts" / f"{name}.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events) + "\n"
+            )
+
+        write(
+            f"{CELL}-W1",
+            [
+                tool(
+                    "W1",
+                    1000,
+                    "bash",
+                    {"command": "python3 lspec.py start factorytax-spec.html"},
+                )
+            ],
+        )
+        write(
+            f"{CELL}-W2",
+            [
+                tool(
+                    "W2",
+                    1500,
+                    "bash",
+                    {"command": "python3 lspec.py start factorytax-spec.html"},
+                ),
+                tool(
+                    "W2",
+                    2000,
+                    "bash",
+                    {"command": 'python3 lspec.py find "close start"'},
+                ),
+                tool("W2", 3000, "read", {"path": "/home/user/work/close.html"}),
+            ],
+        )
+        write(
+            f"{CELL}-O",
+            [
+                tool(
+                    "O",
+                    4000,
+                    "bash",
+                    {"command": "python3 lspec.py start factorytax-spec.html"},
+                )
+            ],
+        )
+        for tag, start, end in (
+            ("W1", 1000, 2500),
+            ("W2", 1500, 3500),
+            ("O", 4000, 5000),
+        ):
+            (self.ev / "metrics" / f"{CELL}-{tag}.start").write_text(f"{start}\n")
+            (self.ev / "metrics" / f"{CELL}-{tag}.end").write_text(f"{end}\n")
+        result = fanout.measure(self.ev, CELL)
+        self.assertTrue(result["H7"]["find_invoked"])
+        self.assertTrue(result["H7"]["close_read"])
+        self.assertEqual(result["H7"]["find_queries"], ["close start"])
+        self.assertEqual(result["H8"]["worker_gate_start_ms"], 1000)
+        self.assertIsNotNone(result["H8"]["start_to_final_ms"])
+        self.assertEqual(result["H8"]["worker_overlap_ms"], 1000)
+
+
+class Registry(unittest.TestCase):
+    def test_fanout_briefs_are_emitted_and_ordered(self):
+        rows = briefs.entries("factorytax", "fanout", "method")
+        self.assertEqual([r[0] for r in rows], ["W1", "W2", "O"])
+        files = [r[1] for r in rows]
+        self.assertEqual(
+            files, ["factorytax-W1.txt", "factorytax-W2.txt", "factorytax-O.txt"]
+        )
+        self.assertIn("factorytax-W1.txt", {n for n, _ in briefs.all_files()})
+
+
+STUB = """#!/bin/bash
+set -u
+EV=${BENCH_EV:?}
+REPO=$1; BRIEF=$3; TAG=$4
+NAME=${BENCH_NAME:-$(basename "$REPO")-$TAG}
+mkdir -p "$EV/transcripts" "$EV/metrics" "$EV/briefs-used" "$EV/logs"
+cp "$BRIEF" "$EV/briefs-used/$NAME.txt"
+echo "$NAME start $(date +%s%3N)" >> "$EV/stub-order"
+case "$TAG" in
+  W1) sleep 0.3
+      sed -i 's/<td>4 hours<\\/td>/<td>6 hours<\\/td>/' "$REPO/wt-w1/factorytax-spec.html"
+      git -C "$REPO/wt-w1" -c user.email=b@l -c user.name=b commit -qam 'docs: batch' --no-verify ;;
+  W2) sleep 0.3
+      sed -i 's/plus one hour/plus two hours/; s/so 05:00/so 06:00/' "$REPO/wt-w2/close.html"
+      git -C "$REPO/wt-w2" -c user.email=b@l -c user.name=b commit -qam 'docs: close' --no-verify ;;
+  O)  sleep 0.1
+      git -C "$REPO" -c user.email=b@l -c user.name=b merge --no-ff --no-commit w1
+      git -C "$REPO" -c user.email=b@l -c user.name=b commit -q --no-verify -m 'merge w1'
+      git -C "$REPO" -c user.email=b@l -c user.name=b merge --no-ff --no-commit w2
+      git -C "$REPO" -c user.email=b@l -c user.name=b commit -q --no-verify -m 'merge w2'
+      sed -i 's/so 06:00/so 08:00/' "$REPO/close.html"
+      git -C "$REPO" -c user.email=b@l -c user.name=b commit -qam 'docs: reconcile' -m 'Reconciled: checklist' --no-verify ;;
+esac
+printf '%s\\n' '{"type":"text"}' > "$EV/transcripts/$NAME.jsonl"
+printf 'deadbeef\\n' > "$EV/metrics/$NAME.head"
+printf '%s\\n' '{"sessions":[{"cost":0.01,"tokens_in":10,"tokens_out":5,"model":"fixture"}]}' > "$EV/metrics/$NAME.json"
+date +%s%3N > "$EV/metrics/$NAME.end"
+echo "$NAME end $(date +%s%3N)" >> "$EV/stub-order"
+exit 0
+"""
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.harness = self.tmp / "harness"
+        self.harness.mkdir()
+        for name in ("driver.sh", "briefs.py", "fanout.py"):
+            shutil.copy2(HERE / name, self.harness / name)
+        stub = self.harness / "run_session.sh"
+        stub.write_text(STUB)
+        stub.chmod(0o755)
+        self.ev = self.tmp / "ev"
+        self.ev.mkdir()
+        self.src = self.tmp / "src"
+        self.src.mkdir()
+        (self.src / "README").write_text("basis\n")
+        git(self.src, "init", "-q")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-qm", "basis")
+        self.env = {
+            **os.environ,
+            "LSPEC_SRC": str(self.src),
+            "BENCH_EV": str(self.ev),
+            "BENCH_PROCEDURE": "fanout",
+            "BENCH_FANOUT_CELL": CELL,
+            "LSPEC_BENCH_INHIBITED": "1",
+        }
+
+    def test_driver_fans_out_concurrently_and_fans_in(self):
+        r = subprocess.run(
+            ["bash", str(self.harness / "driver.sh"), "all"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        order = (self.ev / "stub-order").read_text().splitlines()
+        w1_start = next(i for i, line in enumerate(order) if f"{CELL}-W1 start" in line)
+        w2_start = next(i for i, line in enumerate(order) if f"{CELL}-W2 start" in line)
+        w1_end = next(i for i, line in enumerate(order) if f"{CELL}-W1 end" in line)
+        w2_end = next(i for i, line in enumerate(order) if f"{CELL}-W2 end" in line)
+        self.assertLess(w1_start, w2_end)
+        self.assertLess(w2_start, w1_end)
+        self.assertLess(
+            max(w1_end, w2_end),
+            next(i for i, line in enumerate(order) if f"{CELL}-O start" in line),
+        )
+        result = json.loads((self.ev / "fanout-results.json").read_text())
+        self.assertTrue(
+            result["H1"]
+            and result["H2"]
+            and result["H3"]
+            and result["H4"]
+            and result["H5"]
+        )
+        self.assertEqual(result["values"]["close_start"].strip().split()[-1], "08:00.")
+
+
+if __name__ == "__main__":
+    unittest.main()
