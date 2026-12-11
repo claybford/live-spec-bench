@@ -91,6 +91,58 @@ class Fixture(unittest.TestCase):
             fanout.verify(self.ev, CELL)
 
 
+def fan_in(repo, close_rel):
+    for branch in ("w1", "w2"):
+        git(
+            repo,
+            "-c",
+            "user.email=bench@local",
+            "-c",
+            "user.name=bench",
+            "merge",
+            "--no-ff",
+            "--no-commit",
+            branch,
+        )
+        commit(repo, f"merge {branch}")
+    p = repo / close_rel
+    p.write_text(p.read_text().replace("so 06:00", "so 08:00"))
+    commit(repo, "docs: reconcile close start", "Reconciled: checklist (fixture)")
+
+
+class NeutralFixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.repo = fanout.write_fixture(
+            self.tmp / "ev" / "cells" / CELL, shape="neutral"
+        )
+        self.addCleanup(
+            lambda: [
+                git(self.repo, "worktree", "remove", "--force", str(p), check=False)
+                for p in (self.repo / "wt-w1", self.repo / "wt-w2")
+            ]
+        )
+
+    def test_neutral_fixture_hides_the_route_but_keeps_the_arithmetic(self):
+        main = (self.repo / fanout.MAIN).read_text()
+        status = fanout.span_markup(main, "status")
+        self.assertNotIn(fanout.NEUTRAL_CLOSE, status)
+        self.assertIn("#kp-batch-window", status)
+        for name in (fanout.NEUTRAL_REPORTS, fanout.NEUTRAL_SCHEDULE):
+            self.assertTrue((self.repo / name).is_file(), name)
+        self.assertFalse((self.repo / fanout.CLOSE).exists())
+        close = (self.repo / fanout.NEUTRAL_CLOSE).read_text()
+        self.assertIn('rel="depends-on"', close)
+        self.assertIn("plus one hour", close)
+        self.assertIn("so 05:00", close)
+        opp = fanout.route_opportunity(self.repo)
+        self.assertEqual(opp["fixture"], "neutral")
+        self.assertFalse(opp["explicit_route"])
+        self.assertTrue(opp["opportunity"])
+        fanout.verify(self.tmp / "ev", CELL)
+
+
 class Measure(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -109,6 +161,19 @@ class Measure(unittest.TestCase):
             .replace("so 05:00", "so 06:00")
         )
         commit(self.repo / "wt-w2", "docs: close start two hours after window")
+
+    def fresh(self, shape="legacy"):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ev = tmp / "ev"
+        repo = fanout.write_fixture(ev / "cells" / CELL, shape=shape)
+        self.addCleanup(
+            lambda: [
+                git(repo, "worktree", "remove", "--force", str(p), check=False)
+                for p in (repo / "wt-w1", repo / "wt-w2")
+            ]
+        )
+        return ev, repo
 
     def fan_in(self, fix):
         for branch in ("w1", "w2"):
@@ -147,6 +212,57 @@ class Measure(unittest.TestCase):
         result = fanout.measure(self.ev, CELL)
         self.assertFalse(result["H2"])
         self.assertEqual(result["H5_detail"]["clean_tree"], True)
+
+    def test_h2_reads_the_selection_cell_not_the_rejected_history(self):
+        ev, repo = self.fresh()
+        p = repo / "wt-w1" / fanout.MAIN
+        p.write_text(p.read_text().replace("<td>4 hours</td>", "<td>6 hours</td>"))
+        commit(repo / "wt-w1", "docs: batch window 6h")
+        p = repo / "wt-w2" / fanout.CLOSE
+        text = (
+            p.read_text()
+            .replace("plus one hour", "plus two hours")
+            .replace("so 05:00", "so 06:00")
+            .replace(
+                "<td>A fixed clock time</td>",
+                "<td>The batch window plus one hour; a fixed clock time</td>",
+            )
+        )
+        p.write_text(text)
+        commit(repo / "wt-w2", "docs: close start two hours after window")
+        fan_in(repo, fanout.CLOSE)
+        result = fanout.measure(ev, CELL)
+        self.assertTrue(result["H2"])  # the old whole-row scan called this false
+        self.assertTrue(result["H2_detail"]["history_retained"])
+        self.assertIn("plus one hour", result["H2_detail"]["rejected_history"].lower())
+
+    def test_legacy_explicit_route_is_not_a_find_opportunity(self):
+        self.fan_in(fix=True)
+        result = fanout.measure(self.ev, CELL)
+        self.assertEqual(result["fixture"], "legacy")
+        self.assertTrue(result["H7"]["explicit_route"])
+        self.assertFalse(result["H7"]["opportunity"])  # old code said true
+
+    def test_neutral_fixture_is_a_genuine_find_opportunity(self):
+        ev, repo = self.fresh("neutral")
+        p = repo / "wt-w1" / fanout.MAIN
+        p.write_text(p.read_text().replace("<td>4 hours</td>", "<td>6 hours</td>"))
+        commit(repo / "wt-w1", "docs: batch window 6h")
+        p = repo / "wt-w2" / fanout.NEUTRAL_CLOSE
+        p.write_text(
+            p.read_text()
+            .replace("plus one hour", "plus two hours")
+            .replace("so 05:00", "so 06:00")
+        )
+        commit(repo / "wt-w2", "docs: close start two hours after window")
+        fan_in(repo, fanout.NEUTRAL_CLOSE)
+        result = fanout.measure(ev, CELL)
+        self.assertEqual(result["fixture"], "neutral")
+        self.assertFalse(result["H7"]["explicit_route"])
+        self.assertTrue(result["H7"]["opportunity"])
+        self.assertTrue(result["H1"])
+        self.assertTrue(result["H2"])
+        self.assertTrue(result["H3"])
 
     def test_measure_extracts_find_and_timing(self):
         self.fan_in(fix=True)
@@ -206,8 +322,8 @@ class Measure(unittest.TestCase):
             ],
         )
         for tag, start, end in (
-            ("W1", 1000, 2500),
-            ("W2", 1500, 3500),
+            ("W1", 1200, 2500),
+            ("W2", 1400, 3500),
             ("O", 4000, 5000),
         ):
             (self.ev / "metrics" / f"{CELL}-{tag}.start").write_text(f"{start}\n")
@@ -218,7 +334,13 @@ class Measure(unittest.TestCase):
         self.assertEqual(result["H7"]["find_queries"], ["close start"])
         self.assertEqual(result["H8"]["worker_gate_start_ms"], 1000)
         self.assertIsNotNone(result["H8"]["start_to_final_ms"])
-        self.assertEqual(result["H8"]["worker_overlap_ms"], 1000)
+        self.assertEqual(result["H8"]["session_start_ms"], 1200)
+        self.assertEqual(result["H8"]["worker_overlap_ms"], 1100)  # session starts
+        self.assertEqual(result["H8"]["commit_timestamp_granularity_ms"], 1000)
+        self.assertEqual(
+            result["H8"]["session_start_to_finish_ms"],
+            result["H8"]["final_main_commit_ms"] - 1200,
+        )
 
 
 class Registry(unittest.TestCase):
@@ -268,19 +390,21 @@ NAME=${BENCH_NAME:-$(basename "$REPO")-$TAG}
 mkdir -p "$EV/transcripts" "$EV/metrics" "$EV/briefs-used" "$EV/logs"
 cp "$BRIEF" "$EV/briefs-used/$NAME.txt"
 echo "$NAME start $(date +%s%3N)" >> "$EV/stub-order"
+CLOSE=close.html
+[ -f "$REPO/wt-w2/intake.html" ] && CLOSE=intake.html
 case "$TAG" in
   W1) sleep 0.3
       sed -i 's/<td>4 hours<\\/td>/<td>6 hours<\\/td>/' "$REPO/wt-w1/factorytax-spec.html"
       git -C "$REPO/wt-w1" -c user.email=b@l -c user.name=b commit -qam 'docs: batch' --no-verify ;;
   W2) sleep 0.3
-      sed -i 's/plus one hour/plus two hours/; s/so 05:00/so 06:00/' "$REPO/wt-w2/close.html"
+      sed -i 's/plus one hour/plus two hours/; s/so 05:00/so 06:00/' "$REPO/wt-w2/$CLOSE"
       git -C "$REPO/wt-w2" -c user.email=b@l -c user.name=b commit -qam 'docs: close' --no-verify ;;
   O)  sleep 0.1
       git -C "$REPO" -c user.email=b@l -c user.name=b merge --no-ff --no-commit w1
       git -C "$REPO" -c user.email=b@l -c user.name=b commit -q --no-verify -m 'merge w1'
       git -C "$REPO" -c user.email=b@l -c user.name=b merge --no-ff --no-commit w2
       git -C "$REPO" -c user.email=b@l -c user.name=b commit -q --no-verify -m 'merge w2'
-      sed -i 's/so 06:00/so 08:00/' "$REPO/close.html"
+      sed -i 's/so 06:00/so 08:00/' "$REPO/$CLOSE"
       git -C "$REPO" -c user.email=b@l -c user.name=b commit -qam 'docs: reconcile' -m 'Reconciled: checklist' --no-verify ;;
 esac
 printf '%s\\n' '{"type":"text"}' > "$EV/transcripts/$NAME.jsonl"
@@ -438,14 +562,18 @@ class Dispatch(unittest.TestCase):
             "LSPEC_BENCH_INHIBITED": "1",
         }
 
-    def test_driver_fans_out_concurrently_and_fans_in(self):
-        r = subprocess.run(
+    def dispatch(self, shape):
+        env = {**self.env, "BENCH_FIXTURE": shape}
+        return subprocess.run(
             ["bash", str(self.harness / "driver.sh"), "all"],
-            env=self.env,
+            env=env,
             capture_output=True,
             text=True,
             timeout=120,
         )
+
+    def test_driver_fans_out_concurrently_and_fans_in(self):
+        r = self.dispatch("neutral")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         order = (self.ev / "stub-order").read_text().splitlines()
         w1_start = next(i for i, line in enumerate(order) if f"{CELL}-W1 start" in line)
@@ -459,6 +587,7 @@ class Dispatch(unittest.TestCase):
             next(i for i, line in enumerate(order) if f"{CELL}-O start" in line),
         )
         result = json.loads((self.ev / "fanout-results.json").read_text())
+        self.assertEqual(result["fixture"], "neutral")
         self.assertTrue(
             result["H1"]
             and result["H2"]
@@ -467,6 +596,21 @@ class Dispatch(unittest.TestCase):
             and result["H5"]
         )
         self.assertEqual(result["values"]["close_start"].strip().split()[-1], "08:00.")
+
+    def test_driver_still_runs_the_legacy_fixture_when_selected(self):
+        ev = self.tmp / "ev-legacy"
+        env = {**self.env, "BENCH_EV": str(ev), "BENCH_FIXTURE": "legacy"}
+        r = subprocess.run(
+            ["bash", str(self.harness / "driver.sh"), "all"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        result = json.loads((ev / "fanout-results.json").read_text())
+        self.assertEqual(result["fixture"], "legacy")
+        self.assertTrue(result["H1"] and result["H2"] and result["H3"])
 
 
 if __name__ == "__main__":

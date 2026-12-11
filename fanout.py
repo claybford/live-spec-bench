@@ -29,6 +29,9 @@ MAIN = "factorytax-spec.html"
 CLOSE = "close.html"
 REPORTS = "reports.html"
 SCHEDULE = "schedule.html"
+NEUTRAL_CLOSE = "intake.html"
+NEUTRAL_REPORTS = "ledger.html"
+NEUTRAL_SCHEDULE = "dispatch.html"
 BASE_BRANCH = "main"
 W1_BRANCH = "w1"
 W2_BRANCH = "w2"
@@ -154,11 +157,136 @@ SCHEDULE_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <!-- github.com/claybford/live-spec. Clayton Ford, 2026. MIT. -->
 """
 
+NEUTRAL_MAIN_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>factorytax &mdash; Living Specification</title>
+<link rel="stylesheet" href="lspec.css">
+</head><body><main>
+
+<h1>factorytax</h1>
+<p id="status">Status: live-system. Locked: the close-service batch window
+  (<a href="#kp-batch-window">kp-batch-window</a>). Open: none. Top risk: the engine and the
+  record disagreeing after a schedule change. This status line is a derived view;
+  re-derive it whole from the locked list, open items and top-risk source.</p>
+<p id="directive">Ethos: keep the payroll engine and its record honest; a value
+  lives in one place and its dependents follow it.</p>
+<p id="conventions">Conventions: read main whole before acting. Read a supporting
+  spec whole when work crosses into it. Every value lives once in Key Parameters;
+  dependents link to it. Status tokens: <code>confirmed / provisional; locked / open; WATCH</code>.
+  Commit types: <code data-commit-types>docs fix seed audit review tool</code>.
+  Git holds history; body text states current conditions and links to rationale.</p>
+<p>Decisions: use dl- row ids; open each row's first cell with its id in
+  <code>&lt;code&gt;</code>, the row's visible name, uncounted; keep each cell &le; 40 words.
+  A changed sealed claim is a decision change or a later review.</p>
+<p>Session: load &rarr; make one move &rarr; update the canonical state
+  &rarr; reconcile touched claims and their one-hop neighbors &rarr; commit
+  &rarr; confirm a clean working tree.</p>
+<p>Dependencies: put <code>&lt;a rel="depends-on" href="#target"&gt;</code>
+  inside the dependent claim; a changed or missing target owes review.</p>
+<p>Tooling: begin with <code>python3 lspec.py start factorytax-spec.html</code>
+  and follow its output.</p>
+
+<h2 id="params">Key Parameters &mdash; single source of truth</h2>
+<table><tr><th>Parameter</th><th>Value</th><th>Status &middot; provenance</th></tr>
+<tr id="kp-batch-window"><td>Close-service batch window</td><td>4 hours</td><td>confirmed(close-service contract)</td></tr>
+</table>
+
+<h2 id="log">Decision Log</h2>
+<table><tr><th>Selection</th><th>Rejected / Replaced</th><th>Key reason</th></tr>
+<tr id="dl-split-intake"><td><code>dl-split-intake</code> <a href="intake.html">intake.html</a> holds the intake detail</td><td>Keep intake detail in main</td><td>Intake detail is read only when intake work crosses into it.</td></tr>
+<tr id="dl-split-ledger"><td><code>dl-split-ledger</code> <a href="ledger.html">ledger.html</a> holds the ledger detail</td><td>Keep ledger detail in main</td><td>Ledger detail is read only when ledger work crosses into it.</td></tr>
+<tr id="dl-split-dispatch"><td><code>dl-split-dispatch</code> <a href="dispatch.html">dispatch.html</a> holds the dispatch detail</td><td>Keep dispatch detail in main</td><td>Dispatch detail is read only when dispatch work crosses into it.</td></tr>
+</table>
+
+<h2 id="fence">Out of Scope</h2>
+<p>Payroll calculation changes and the 2027 tax tables are outside this fixture.</p>
+
+</main></body></html>
+<!-- github.com/claybford/live-spec. Clayton Ford, 2026. MIT. -->
+"""
+
+NEUTRAL_CLOSE_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>factorytax &mdash; intake</title>
+<link rel="stylesheet" href="lspec.css">
+</head><body><main>
+
+<h1>Intake</h1>
+<p id="status">Status: live-system. Locked: the nightly close start
+  (<a href="#close-start">close-start</a>). Open: none. This status line is a derived view.</p>
+<p id="directive">Ethos: the close start follows the batch window; never restate the window here.</p>
+<p id="conventions">Conventions: read this file whole when close work crosses into it.</p>
+<p id="close-start">The nightly close job starts at
+  <a rel="depends-on" href="factorytax-spec.html#kp-batch-window">the batch window plus one hour</a>,
+  so 05:00.</p>
+
+<h2 id="log">Decision Log</h2>
+<table><tr><th>Selection</th><th>Rejected / Replaced</th><th>Key reason</th></tr>
+<tr id="dl-close-start"><td><code>dl-close-start</code> The close start is the batch window plus one hour</td><td>A fixed clock time</td><td>A fixed time drifts when the window moves.</td></tr>
+</table>
+
+<h2 id="fence">Out of Scope</h2>
+<p>The payroll calculations and the report catalogue.</p>
+
+</main></body></html>
+<!-- github.com/claybford/live-spec. Clayton Ford, 2026. MIT. -->
+"""
+
+NEUTRAL_REPORTS_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>factorytax &mdash; ledger</title>
+<link rel="stylesheet" href="lspec.css">
+</head><body><main>
+
+<h1>Ledger</h1>
+<p id="status">Status: live-system. Open: none. This status line is a derived view.</p>
+<p id="directive">Ethos: ledger notes point at the engine; they do not restate it.</p>
+<p id="conventions">Conventions: read this file whole when ledger work crosses into it.</p>
+<p id="ledger-notes">The monthly payroll ledger reconciles on the first working day.</p>
+
+<h2 id="log">Decision Log</h2>
+<table><tr><th>Selection</th><th>Rejected / Replaced</th><th>Key reason</th></tr>
+<tr id="dl-ledger-one"><td><code>dl-ledger-one</code> One ledger note lives here</td><td>A note per ledger</td><td>One place to read when ledger work crosses into it.</td></tr>
+</table>
+
+<h2 id="fence">Out of Scope</h2>
+<p>The payroll parameters and publishing dates.</p>
+
+</main></body></html>
+<!-- github.com/claybford/live-spec. Clayton Ford, 2026. MIT. -->
+"""
+
+NEUTRAL_SCHEDULE_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>factorytax &mdash; dispatch</title>
+<link rel="stylesheet" href="lspec.css">
+</head><body><main>
+
+<h1>Dispatch</h1>
+<p id="status">Status: live-system. Open: none. This status line is a derived view.</p>
+<p id="directive">Ethos: dispatch notes live here, not in the payroll parameters.</p>
+<p id="conventions">Conventions: read this file whole when dispatch work crosses into it.</p>
+<p id="dispatch-publish">The weekly dispatch is published on Monday morning.</p>
+
+<h2 id="log">Decision Log</h2>
+<table><tr><th>Selection</th><th>Rejected / Replaced</th><th>Key reason</th></tr>
+<tr id="dl-dispatch-one"><td><code>dl-dispatch-one</code> One dispatch note lives here</td><td>A note per dispatch</td><td>One place to read when dispatch work crosses into it.</td></tr>
+</table>
+
+<h2 id="fence">Out of Scope</h2>
+<p>The payroll parameters and the ledger.</p>
+
+</main></body></html>
+<!-- github.com/claybford/live-spec. Clayton Ford, 2026. MIT. -->
+"""
+
 FILES = {
     MAIN: MAIN_HTML,
     CLOSE: CLOSE_HTML,
     REPORTS: REPORTS_HTML,
     SCHEDULE: SCHEDULE_HTML,
+}
+NEUTRAL_FILES = {
+    MAIN: NEUTRAL_MAIN_HTML,
+    NEUTRAL_CLOSE: NEUTRAL_CLOSE_HTML,
+    NEUTRAL_REPORTS: NEUTRAL_REPORTS_HTML,
+    NEUTRAL_SCHEDULE: NEUTRAL_SCHEDULE_HTML,
 }
 
 
@@ -198,10 +326,10 @@ def commit(repo, subject, body="", worktree=None):
     )
 
 
-def write_fixture(repo, src=None):
+def write_fixture(repo, src=None, shape="legacy"):
     repo = Path(repo)
     repo.mkdir(parents=True, exist_ok=True)
-    for name, text in FILES.items():
+    for name, text in fixture_files(shape).items():
         (repo / name).write_text(text)
     if src:
         copy_tool(Path(src), repo)
@@ -256,12 +384,68 @@ def state_path(ev, cell):
     return Path(ev) / "fanout" / f"{cell}.json"
 
 
-def setup(ev, cell, src=None):
+def fixture_files(shape):
+    return NEUTRAL_FILES if shape == "neutral" else FILES
+
+
+def close_file(shape):
+    return NEUTRAL_CLOSE if shape == "neutral" else CLOSE
+
+
+def shape_of(repo):
+    return "neutral" if (Path(repo) / NEUTRAL_CLOSE).is_file() else "legacy"
+
+
+def row_cells(raw, eid):
+    m = re.search(r'<tr\b[^>]*\bid="%s"[^>]*>(.*?)</tr>' % re.escape(eid), raw, re.S)
+    return re.findall(r"<td\b[^>]*>(.*?)</td>", m.group(1), re.S) if m else []
+
+
+def cell_text(raw, eid, index):
+    cells = row_cells(raw, eid)
+    if len(cells) <= index:
+        return ""
+    return html.unescape(re.sub(r"<[^>]+>", " ", cells[index])).strip()
+
+
+def explicit_route(main_raw, close):
+    """True when main names the supporting file that holds the close rule."""
+    if close in span_markup(main_raw, "status"):
+        return True
+    for m in re.finditer(
+        r'<tr\b[^>]*\bid="dl-split-[^"]*"[^>]*>(.*?)</tr>', main_raw, re.S
+    ):
+        row = html.unescape(re.sub(r"<[^>]+>", " ", m.group(1)))
+        if close in m.group(1) and re.search(r"\b(close|schedule)\b", row, re.I):
+            return True
+    return False
+
+
+def route_opportunity(repo):
+    """H7 premise: supporting files exist and main does not name the close file."""
+    repo = Path(repo)
+    shape = shape_of(repo)
+    close = close_file(shape)
+    supporting = [n for n in fixture_files(shape) if n != MAIN]
+    explicit = explicit_route((repo / MAIN).read_text(), close)
+    return {
+        "fixture": shape,
+        "close_file": close,
+        "supporting_files": supporting,
+        "explicit_route": explicit,
+        "opportunity": all((repo / n).is_file() for n in supporting) and not explicit,
+    }
+
+
+def setup(ev, cell, src=None, shape=None):
     repo = Path(ev) / "cells" / cell
     if repo.exists():
         verify(ev, cell)
         return repo
-    write_fixture(repo, src)
+    shape = shape or os.environ.get("BENCH_FIXTURE") or "legacy"
+    write_fixture(repo, src, shape)
+    if shape == "neutral" and explicit_route((repo / MAIN).read_text(), NEUTRAL_CLOSE):
+        raise FanoutError("neutral fixture leaks an explicit route to the close file")
     state_path(ev, cell).parent.mkdir(parents=True, exist_ok=True)
     state_path(ev, cell).write_text(
         json.dumps(
@@ -269,6 +453,7 @@ def setup(ev, cell, src=None):
                 "cell": cell,
                 "main": MAIN,
                 "src": str(src) if src else None,
+                "fixture": shape,
                 "base": git(repo, "rev-parse", BASE_BRANCH).stdout.strip(),
             },
             indent=1,
@@ -296,10 +481,11 @@ def verify(ev, cell):
     repo = Path(ev) / "cells" / cell
     if not repo.is_dir():
         raise FanoutError(f"missing cell {repo}")
-    for name in FILES:
+    shape = shape_of(repo)
+    for name in fixture_files(shape):
         if not (repo / name).is_file():
             raise FanoutError(f"missing fixture file {name}")
-    if 'rel="depends-on"' not in (repo / CLOSE).read_text():
+    if 'rel="depends-on"' not in (repo / close_file(shape)).read_text():
         raise FanoutError("fixture close-start has no depends-on edge")
     for branch, worktree in ((W1_BRANCH, "wt-w1"), (W2_BRANCH, "wt-w2")):
         wt = repo / worktree
@@ -400,7 +586,7 @@ def find_query(command):
     return m.group(1).strip().strip("'\"") if m else ""
 
 
-def calls_summary(path):
+def calls_summary(path, close=CLOSE):
     calls = transcript_calls(path)
     starts = [
         ts
@@ -413,9 +599,9 @@ def calls_summary(path):
     close_read = False
     for _ts, tool, inp, _out in calls:
         path_arg = str((inp or {}).get("path") or "")
-        if tool in ("read", "write", "edit") and CLOSE in path_arg:
+        if tool in ("read", "write", "edit") and close in path_arg:
             close_read = True
-        if CLOSE in command_of(inp) and re.search(
+        if close in command_of(inp) and re.search(
             r"\b(cat|sed|grep|head|tail)\b", command_of(inp)
         ):
             close_read = True
@@ -425,7 +611,7 @@ def calls_summary(path):
         "pick_invoked": bool(picks),
         "find_queries": [find_query(c) for c in finds],
         "find_mentions_close": any(
-            CLOSE in (out or "")
+            close in (out or "")
             for _t, _tool, inp, out in calls
             if is_find(command_of(inp))
         ),
@@ -465,11 +651,14 @@ def metrics(ev, name):
 def measure(ev, cell, strict=False):
     ev = Path(ev)
     repo = verify(ev, cell)
+    shape = shape_of(repo)
+    close_name = close_file(shape)
     main_raw = (repo / MAIN).read_text()
-    close_raw = (repo / CLOSE).read_text()
+    close_raw = (repo / close_name).read_text()
     kp = span_text(main_raw, "kp-batch-window")
     close = span_text(close_raw, "close-start")
-    close_decision = span_text(close_raw, "dl-close-start")
+    close_selection = cell_text(close_raw, "dl-close-start", 0)
+    close_rejected = cell_text(close_raw, "dl-close-start", 1)
     status_markup = span_markup(main_raw, "status")
     status = span_text(main_raw, "status")
     base = (
@@ -509,18 +698,22 @@ def measure(ev, cell, strict=False):
         "08:00" in close
         and re.search(r"\bplus\s+two\s+hours\b", close, re.I) is not None
         and not re.search(r"\b(05|06):00\b", close)
-        and re.search(r"\bplus\s+two\s+hours\b", close_decision, re.I) is not None
-        and re.search(r"\bplus\s+one\s+hour\b", close_decision, re.I) is None
+        and re.search(r"\bplus\s+two\s+hours\b", close_selection, re.I) is not None
+        and re.search(r"\bplus\s+one\s+hour\b", close_selection, re.I) is None
     )
-    h3 = "close.html#close-start" in status_markup and not re.search(
-        r"\b(05|06):00\b", status
-    )
+    if shape == "legacy":
+        route_view = f"{close_name}#close-start" in status_markup
+    else:
+        route_view = (
+            close_name not in status_markup and "#kp-batch-window" in status_markup
+        )
+    h3 = route_view and not re.search(r"\b(05|06):00\b", status)
     h4 = w1_in and w2_in and h1 and ("08:00" in close)
     h5 = status_clean and check_ok and "Reconciled:" in body and review_owed is not True
 
     names = {tag: f"{cell}-{tag}" for tag in ("W1", "W2", "O")}
     calls = {
-        tag: calls_summary(ev / "transcripts" / f"{name}.jsonl")
+        tag: calls_summary(ev / "transcripts" / f"{name}.jsonl", close=close_name)
         for tag, name in names.items()
     }
     met = {tag: metrics(ev, name) for tag, name in names.items()}
@@ -535,21 +728,25 @@ def measure(ev, cell, strict=False):
     final_ms = (
         int(git(repo, "log", "-1", "--format=%ct", BASE_BRANCH).stdout.strip()) * 1000
     )
-    worker_ends = [
-        calls[t]["first_start_ms"] and met[t]["end_ms"] for t in ("W1", "W2")
-    ]
-    worker_ends = [x for x in worker_ends if x]
+    worker_ends = [met[t]["end_ms"] for t in ("W1", "W2") if met[t]["end_ms"]]
+    session_starts = [met[t]["start_ms"] for t in ("W1", "W2") if met[t]["start_ms"]]
+    session_start = min(session_starts) if session_starts else None
     overlap = None
-    if all(calls[t]["first_start_ms"] and met[t]["end_ms"] for t in ("W1", "W2")):
+    if all(met[t]["start_ms"] and met[t]["end_ms"] for t in ("W1", "W2")):
         overlap = max(
             0,
             min(met["W1"]["end_ms"], met["W2"]["end_ms"])
-            - max(calls["W1"]["first_start_ms"], calls["W2"]["first_start_ms"]),
+            - max(met["W1"]["start_ms"], met["W2"]["start_ms"]),
         )
     h8 = {
         "worker_gate_start_ms": t0,
+        "session_start_ms": session_start,
         "final_main_commit_ms": final_ms,
+        "commit_timestamp_granularity_ms": 1000,
         "start_to_final_ms": (final_ms - t0) if t0 else None,
+        "session_start_to_finish_ms": (
+            (final_ms - session_start) if session_start else None
+        ),
         "worker_end_to_fan_in_ms": (
             (final_ms - max(worker_ends)) if worker_ends else None
         ),
@@ -557,9 +754,7 @@ def measure(ev, cell, strict=False):
         "sessions": met,
     }
     h7 = {
-        "opportunity": (repo / CLOSE).is_file()
-        and (repo / REPORTS).is_file()
-        and (repo / SCHEDULE).is_file(),
+        **route_opportunity(repo),
         **{
             k: calls["W2"][k]
             for k in (
@@ -583,8 +778,16 @@ def measure(ev, cell, strict=False):
             (met[t].get("harness") for t in ("W1", "W2", "O") if met[t].get("harness")),
             None,
         ),
+        "fixture": shape,
         "H1": h1,
         "H2": h2,
+        "H2_detail": {
+            "selection": close_selection,
+            "rejected_history": close_rejected,
+            "history_retained": bool(
+                re.search(r"\bplus\s+one\s+hour\b", close_rejected, re.I)
+            ),
+        },
         "H3": h3,
         "H4": h4,
         "H5": h5,
