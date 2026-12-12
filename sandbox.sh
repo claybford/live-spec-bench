@@ -27,8 +27,18 @@ case "$WORKDIR" in *..*|/*) echo "sandbox.sh: --workdir must be a relative path 
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 HOME_SRC=${SANDBOX_HOME:-$EV/sandbox-homes/run}
-OC=$(cat "$HERE/oc-inst.json")
-if [ "$METHOD" != 1 ]; then OC=$(cat "$HERE/oc-oper.json"); fi
+if [ "$METHOD" = 1 ]; then
+  CONFIG=$HERE/oc-inst.json; TEMPLATE=$HERE/oc-inst.json.tmpl
+else
+  CONFIG=$HERE/oc-oper.json; TEMPLATE=$HERE/oc-oper.json.tmpl
+fi
+# Fail closed on a stale rendered config: only the injected Fireworks key may
+# differ from the tracked template.  Test harnesses that copy this script
+# without the templates have nothing to compare.
+if [ -f "$TEMPLATE" ]; then
+  python3 "$HERE/config_check.py" "$CONFIG" "$TEMPLATE" || exit 2
+fi
+OC=$(cat "$CONFIG")
 
 WORK=/home/user/work
 ARGS=(
