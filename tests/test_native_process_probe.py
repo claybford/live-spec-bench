@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -40,6 +41,35 @@ SRC = find_src()
 def git(repo, *args, check=True):
     return subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=check
+    )
+
+
+def ssh_args(shell="bash", remote_root="C:/probe"):
+    return npp.parse_args(
+        [
+            "--mode",
+            "windows-ssh",
+            "--evidence",
+            "/home/user/evidence",
+            "--ssh-host",
+            "win.example",
+            "--ssh-user",
+            "alice",
+            "--ssh-port",
+            "2222",
+            "--ssh-identity",
+            "/keys/probe",
+            "--ssh-option",
+            "StrictHostKeyChecking=no",
+            "--remote-lspec-src",
+            "C:/src/live-spec",
+            "--remote-evidence",
+            "C:/evidence",
+            "--remote-root",
+            remote_root,
+            "--remote-shell",
+            shell,
+        ]
     )
 
 
@@ -236,6 +266,126 @@ class EvidenceAndFixtureTests(unittest.TestCase):
         self.assertIn("C:/probe/native_process_probe.py", remote)
         self.assertIn("--remote-run", remote)
         self.assertNotIn("password", " ".join(scp + [remote]).lower())
+
+    def test_scp_upload_and_download_use_explicit_directions(self):
+        args = ssh_args()
+        upload = npp.scp_command(
+            args,
+            "native_process_probe.py",
+            "C:/probe/native_process_probe.py",
+            direction="upload",
+        )
+        self.assertEqual(
+            upload[-2:],
+            [
+                "native_process_probe.py",
+                "alice@win.example:C:/probe/native_process_probe.py",
+            ],
+        )
+        download = npp.scp_command(
+            args,
+            "C:/evidence/summary.json",
+            "/home/user/evidence/summary.json",
+            direction="download",
+        )
+        self.assertEqual(
+            download[-2:],
+            [
+                "alice@win.example:C:/evidence/summary.json",
+                "/home/user/evidence/summary.json",
+            ],
+        )
+        # The remote source must never be mistaken for a local one (scp would
+        # read the drive letter as a host).
+        self.assertNotEqual(download[-2], "C:/evidence/summary.json")
+        recursive = npp.scp_command(
+            args,
+            "C:/evidence/trace2",
+            "/home/user/evidence/trace2-remote",
+            direction="download",
+            recursive=True,
+        )
+        self.assertIn("-r", recursive)
+        self.assertEqual(recursive[-2], "alice@win.example:C:/evidence/trace2")
+        normalized = npp.scp_command(
+            args,
+            r"C:\evidence\summary.json",
+            "/home/user/evidence/summary.json",
+            direction="download",
+        )
+        self.assertEqual(normalized[-2], "alice@win.example:C:/evidence/summary.json")
+        with self.assertRaises(npp.ProbeError):
+            npp.scp_command(args, "a", "b", direction="sideways")
+
+    def test_remote_command_supports_posix_and_cmd_shells(self):
+        bash = npp.remote_command(ssh_args("bash"))
+        self.assertTrue(bash.startswith("bash -lc "))
+        self.assertIn("C:/probe/native_process_probe.py", bash)
+        self.assertIn("--remote-run", bash)
+
+        spaced = npp.remote_command(ssh_args("bash", "C:/Program Files/probe"))
+        self.assertIn("Program Files", spaced)
+        self.assertIn("C:/Program Files/probe/native_process_probe.py", spaced)
+
+        cmd = npp.remote_command(ssh_args("cmd"))
+        self.assertTrue(cmd.startswith("cmd /c "))
+        self.assertNotIn(" -lc ", cmd)
+        self.assertIn("--remote-run", cmd)
+
+        spaced_cmd = npp.remote_command(ssh_args("cmd", "C:/Program Files/probe"))
+        self.assertIn('"C:/Program Files/probe/native_process_probe.py"', spaced_cmd)
+
+        cmd_exe = npp.remote_command(ssh_args("C:/Windows/System32/cmd.exe"))
+        self.assertTrue(cmd_exe.startswith("C:/Windows/System32/cmd.exe /c "))
+
+        mkdir = npp.remote_mkdir_command(ssh_args("cmd"), "C:/probe")
+        self.assertTrue(mkdir.startswith("cmd /c "))
+        self.assertIn("if not exist", mkdir)
+        posix_mkdir = npp.remote_mkdir_command(ssh_args("bash"), "C:/probe")
+        self.assertTrue(posix_mkdir.startswith("bash -lc "))
+        self.assertIn("mkdir -p C:/probe", posix_mkdir)
+
+    def test_unsupported_remote_shell_fails_clearly(self):
+        with self.assertRaises(npp.ProbeError) as caught:
+            npp.remote_command(ssh_args("powershell"))
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn("unsupported --remote-shell", str(caught.exception))
+
+    def test_remote_failure_text_keeps_stdout_and_stderr(self):
+        both = subprocess.CompletedProcess(
+            ["ssh"], 1, stdout="probe stdout\n", stderr="shell banner\n"
+        )
+        text = npp.remote_failure_text(both)
+        self.assertIn("shell banner", text)
+        self.assertIn("probe stdout", text)
+        only_stdout = subprocess.CompletedProcess(
+            ["ssh"], 1, stdout="useful failure\n", stderr=""
+        )
+        self.assertIn("useful failure", npp.remote_failure_text(only_stdout))
+        long_banner = subprocess.CompletedProcess(
+            ["ssh"], 1, stdout="useful failure\n", stderr="banner\n" * 2000
+        )
+        long_text = npp.remote_failure_text(long_banner)
+        self.assertIn("useful failure", long_text)
+        self.assertIn("banner", long_text)
+        empty = subprocess.CompletedProcess(["ssh"], 1, stdout="", stderr="")
+        self.assertEqual(npp.remote_failure_text(empty), "(no output)")
+
+    def test_run_windows_ssh_failure_surfaces_probe_stdout(self):
+        args = ssh_args()
+        args.no_upload = True
+        args.timeout = 1
+        result = subprocess.CompletedProcess(
+            ["ssh"], 1, stdout="probe stdout\n", stderr="shell banner\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                npp, "validate_evidence_dir", return_value=Path(tmp)
+            ), mock.patch.object(npp.subprocess, "run", return_value=result):
+                with self.assertRaises(npp.ProbeError) as caught:
+                    npp.run_windows_ssh(args)
+        self.assertIn("shell banner", str(caught.exception))
+        self.assertIn("probe stdout", str(caught.exception))
 
     def test_validate_src_refuses_missing_verbs_and_a_dirty_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:

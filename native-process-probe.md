@@ -48,17 +48,29 @@ python3 native_process_probe.py \
 ```
 
 `ssh` and `scp` always use `-o BatchMode=yes`, so a missing key fails instead
-of prompting. `--remote-shell` defaults to `bash`; pass the shell the Windows
-host actually provides when it differs. `--no-upload` assumes the script is
-already at `--remote-root/native_process_probe.py` or `--remote-script`.
+of prompting. `--remote-shell` accepts `bash` or `sh` (run as `<shell> -lc`
+with POSIX quoting) or `cmd`/`cmd.exe` (run as `<shell> /c` with
+`subprocess.list2cmdline` quoting); any other shell is refused before upload.
+`--no-upload` assumes the script is already at
+`--remote-root/native_process_probe.py` or `--remote-script`.
+
+Upload and download are explicit: the wrapper uploads `local ->
+user@host:C:/...` and downloads `user@host:C:/... -> local`, so a Windows
+drive letter is never read as an scp host. A failed remote probe reports both
+stdout and stderr (the same streams are written to `remote-run.out` and
+`remote-run.err`).
 
 The remote run writes `summary.json`, raw traces and logs into
 `--remote-evidence`; the wrapper copies `summary.json` and `trace2/` back to
 the local evidence directory as `summary.json` and `trace2-remote/`.
 
-Windows-over-SSH is implemented and its command boundary is unit-tested, but
-the Windows execution itself was not run in this environment. The probe fails
-closed if `GIT_TRACE2_EVENT` produces no git events.
+Windows-over-SSH's command boundary is now unit-tested for both `bash -lc`
+and `cmd /c`, and for explicit upload/download directions. An earlier Windows
+execution exposed a one-way `scp` assumption and `cmd -lc`; this revision
+fixes and tests those wrapper defects, but the fixed wrapper has not been
+confirmed end-to-end against a Windows host here, so no successful Windows
+run is claimed. The probe fails closed if `GIT_TRACE2_EVENT` produces no git
+events.
 
 ## Evidence layout
 
@@ -148,9 +160,10 @@ fixture operations it starts remain offline.
 - `GIT_TRACE2_EVENT` sees git processes, git child processes and hooks. It
   does not see Python or shell internals; wall time around the fresh CLI
   process is the complementary measure.
-- Windows-over-SSH is code-established at the command boundary but not
-  execution-established here. A Windows host without trace2 makes the probe
-  fail closed.
+- Windows-over-SSH's command boundary is tested for `bash -lc`, `cmd /c`,
+  upload and download. The fixed wrapper has not been confirmed end-to-end
+  on a Windows host in this environment, so no successful Windows run is
+  claimed. A Windows host without trace2 makes the probe fail closed.
 - The fixture carries the full tool set, including the embedding model
   weights, so a run can use roughly 250 MB under `run/fixture` (most of it
   model bytes and git objects). The trace itself is much smaller.
@@ -159,9 +172,10 @@ fixture operations it starts remain offline.
 
 ## Tests
 
-No Windows host is needed. The focused tests cover the SSH command boundary,
-trace2 parsing, gate-answer and owed-review parsing, evidence/fixture refusal,
-and one real local three-worker/O replay:
+No Windows host is needed. The focused tests cover the SSH/SCP command
+boundary (upload, download, `bash -lc`, `cmd /c`, and refusal of an
+unsupported shell), trace2 parsing, gate-answer and owed-review parsing,
+evidence/fixture refusal, and one real local three-worker/O replay:
 
 ```sh
 python3 -m unittest tests.test_native_process_probe -v

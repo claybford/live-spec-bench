@@ -1446,9 +1446,21 @@ def run_local(args, mode="local-linux", allow_temp=False):
 # windows over ssh
 
 
-def _ssh_base(args):
+def _ssh_target(args):
     if not args.ssh_host:
         raise ProbeError("--ssh-host is required for --mode windows-ssh", exit_code=2)
+    target = args.ssh_host
+    if args.ssh_user:
+        target = "%s@%s" % (args.ssh_user, args.ssh_host)
+    return target
+
+
+def _remote_spec(args, path):
+    """A scp remote path: user@host:C:/... ; backslashes are normalized."""
+    return "%s:%s" % (_ssh_target(args), str(path).replace("\\", "/"))
+
+
+def _ssh_base(args):
     argv = ["ssh"]
     if args.ssh_port:
         argv += ["-p", str(args.ssh_port)]
@@ -1457,19 +1469,24 @@ def _ssh_base(args):
     argv += ["-o", "BatchMode=yes"]
     for option in args.ssh_option or []:
         argv += ["-o", option]
-    target = args.ssh_host
-    if args.ssh_user:
-        target = "%s@%s" % (args.ssh_user, args.ssh_host)
-    return argv + [target]
+    return argv + [_ssh_target(args)]
 
 
 def ssh_command(args, remote_command):
     return _ssh_base(args) + [remote_command]
 
 
-def scp_command(args, source, destination, recursive=False):
-    if not args.ssh_host:
-        raise ProbeError("--ssh-host is required for --mode windows-ssh", exit_code=2)
+def scp_command(args, source, destination, direction="upload", recursive=False):
+    """Build an scp command with an explicit transfer direction.
+
+    upload:   local SOURCE -> user@host:DESTINATION
+    download: user@host:SOURCE -> local DESTINATION
+    """
+    if direction not in ("upload", "download"):
+        raise ProbeError(
+            "scp direction must be 'upload' or 'download', not %r" % direction,
+            exit_code=2,
+        )
     argv = ["scp"]
     if recursive:
         argv += ["-r"]
@@ -1480,10 +1497,51 @@ def scp_command(args, source, destination, recursive=False):
     argv += ["-o", "BatchMode=yes"]
     for option in args.ssh_option or []:
         argv += ["-o", option]
-    target = args.ssh_host
-    if args.ssh_user:
-        target = "%s@%s" % (args.ssh_user, args.ssh_host)
-    return argv + [str(source), "%s:%s" % (target, destination)]
+    if direction == "upload":
+        return argv + [str(source), _remote_spec(args, destination)]
+    return argv + [_remote_spec(args, source), str(destination)]
+
+
+def _shell_name(shell):
+    return str(shell or "bash").replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _shell_kind(args):
+    name = _shell_name(args.remote_shell)
+    if name in ("bash", "sh"):
+        return "posix"
+    if name in ("cmd", "cmd.exe"):
+        return "windows"
+    raise ProbeError(
+        "unsupported --remote-shell %r; use bash/sh (POSIX) or cmd/cmd.exe"
+        % args.remote_shell,
+        exit_code=2,
+    )
+
+
+def shell_command(args, parts):
+    """Quote PARTS for the selected remote shell."""
+    parts = [str(part) for part in parts]
+    if _shell_kind(args) == "posix":
+        text = " ".join(shlex.quote(part) for part in parts)
+        return "%s -lc %s" % (args.remote_shell, shlex.quote(text))
+    return "%s /c %s" % (args.remote_shell, subprocess.list2cmdline(parts))
+
+
+def remote_mkdir_command(args, path):
+    if _shell_kind(args) == "posix":
+        return shell_command(args, ["mkdir", "-p", path])
+    return shell_command(args, ["if", "not", "exist", path, "mkdir", path])
+
+
+def remote_failure_text(result):
+    """Both streams, so a shell banner cannot hide the probe's stdout."""
+    chunks = []
+    if result.stdout and result.stdout.strip():
+        chunks.append("stdout:\n" + result.stdout.strip()[-2500:])
+    if result.stderr and result.stderr.strip():
+        chunks.append("stderr:\n" + result.stderr.strip()[-1500:])
+    return "\n".join(chunks) or "(no output)"
 
 
 def remote_command(args):
@@ -1502,7 +1560,7 @@ def remote_command(args):
         "--main-name",
         remote_main,
     ]
-    return "%s -lc %s" % (args.remote_shell, shlex.quote(" ".join(parts)))
+    return shell_command(args, parts)
 
 
 def run_windows_ssh(args):
@@ -1518,6 +1576,7 @@ def run_windows_ssh(args):
         raise ProbeError(
             "--remote-evidence must be persistent, not a temp path", exit_code=2
         )
+    _shell_kind(args)  # refuse an unsupported shell before uploading anything
     local_evidence = validate_evidence_dir(
         args.evidence, [Path.cwd()], allow_temp=False
     )
@@ -1527,14 +1586,16 @@ def run_windows_ssh(args):
         str(Path(remote_root).as_posix()) + "/native_process_probe.py"
     )
     if not args.no_upload:
-        mkdir = ssh_command(
-            args,
-            "%s -lc %s"
-            % (args.remote_shell, shlex.quote("mkdir -p " + shlex.quote(remote_root))),
-        )
+        mkdir = ssh_command(args, remote_mkdir_command(args, remote_root))
         subprocess.run(mkdir, check=True)
         subprocess.run(
-            scp_command(args, Path(__file__).resolve(), remote_script), check=True
+            scp_command(
+                args,
+                Path(__file__).resolve(),
+                remote_script,
+                direction="upload",
+            ),
+            check=True,
         )
     result = subprocess.run(
         ssh_command(args, remote_command(args)),
@@ -1546,17 +1607,27 @@ def run_windows_ssh(args):
     (local_evidence / "remote-run.err").write_text(result.stderr, encoding="utf-8")
     if result.returncode != 0:
         raise ProbeError(
-            "remote probe failed (rc %d): %s"
-            % (result.returncode, (result.stderr or result.stdout)[-2000:])
+            "remote probe failed (rc %d):\n%s"
+            % (result.returncode, remote_failure_text(result))
         )
     remote_summary = str(Path(args.remote_evidence).as_posix()) + "/summary.json"
     subprocess.run(
-        scp_command(args, remote_summary, local_evidence / "summary.json"), check=True
+        scp_command(
+            args,
+            remote_summary,
+            local_evidence / "summary.json",
+            direction="download",
+        ),
+        check=True,
     )
     remote_trace = str(Path(args.remote_evidence).as_posix()) + "/trace2"
     subprocess.run(
         scp_command(
-            args, remote_trace, local_evidence / "trace2-remote", recursive=True
+            args,
+            remote_trace,
+            local_evidence / "trace2-remote",
+            direction="download",
+            recursive=True,
         ),
         check=True,
     )
@@ -1564,7 +1635,8 @@ def run_windows_ssh(args):
     summary["probe"]["mode"] = "windows-ssh"
     summary["probe"]["platform_remote"] = summary["probe"].get("platform")
     summary["limitations"].append(
-        "The Windows run was executed over SSH; its raw trace2 was copied back to trace2-remote/."
+        "The remote run completed over SSH; its raw trace2 was copied back to "
+        "trace2-remote/."
     )
     write_summary(local_evidence, summary)
     return summary
