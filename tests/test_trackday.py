@@ -376,6 +376,15 @@ class Outcome(unittest.TestCase):
         self.assertEqual(guide["worker_overlap_all_three_ms"], 3000)  # 5000 - 2000
         self.assertEqual(guide["worker_overlap_pairwise_ms"]["W1-W2"], 3500)
         self.assertEqual(guide["session_start_to_finish_ms"], 8000)
+        self.assertEqual(guide["worker_end_to_orchestrator_start_ms"], 1000)
+        self.assertEqual(
+            guide["worker_end_to_final_commit_ms"],
+            guide["final_main_commit_ms"] - 6000,
+        )
+        self.assertEqual(
+            guide["worker_end_to_fan_in_ms"],
+            guide["worker_end_to_final_commit_ms"],
+        )
         sessions = result["I8"]["sessions"]
         for tag in ("W1", "W2", "W3", "O"):
             self.assertAlmostEqual(sessions[tag]["cost"], 0.02)
@@ -538,6 +547,9 @@ class Registry(unittest.TestCase):
         self.assertIn("git clone", low)
         self.assertIn("cp -a", low)
         self.assertIn("integrate the actual branches", low)
+        self.assertIn("separate two-parent merges", low)
+        self.assertIn("rather than an octopus merge", low)
+        self.assertIn("before starting the next merge", low)
         # no gate or review is weakened
         self.assertIn("gates and review requirements are unchanged", low)
         self.assertIn("repository's own gate", low)
@@ -571,7 +583,7 @@ class Registry(unittest.TestCase):
             self.assertEqual(direct["O"], briefs.TRACKDAY_O_DIRECT)
             self.assertEqual(
                 briefs.sha(direct["O"]),
-                "7c0ce26132032e1283d2c70c2ca6c1569adf2990d3ec9f59b84427afbe891cc7",
+                "cf5da33924b44a5f92453dace66e08c555594c426f2efee9de0563a0ec42a770",
             )
             for tag in ("W1", "W2", "W3"):
                 self.assertEqual(default[tag], direct[tag])

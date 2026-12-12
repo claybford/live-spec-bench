@@ -935,6 +935,14 @@ def measure(ev, cell, strict=False):
         "session_start_to_finish_ms": (
             (finish_ms - session_start) if (session_start and finish_ms) else None
         ),
+        "worker_end_to_orchestrator_start_ms": (
+            (met["O"]["start_ms"] - max(worker_ends))
+            if worker_ends and met["O"]["start_ms"] else None
+        ),
+        "worker_end_to_final_commit_ms": (
+            (final_ms - max(worker_ends)) if worker_ends else None
+        ),
+        # Compatibility alias for frozen reports; fan-in completion is final-commit latency.
         "worker_end_to_fan_in_ms": (
             (final_ms - max(worker_ends)) if worker_ends else None
         ),

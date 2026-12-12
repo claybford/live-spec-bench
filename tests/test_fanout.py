@@ -489,6 +489,15 @@ class Measure(unittest.TestCase):
             result["H8"]["final_main_commit_ms"] - 1200,
         )
         self.assertEqual(result["H8"]["session_start_to_finish_ms"], 5000 - 1200)
+        self.assertEqual(result["H8"]["worker_end_to_orchestrator_start_ms"], 500)
+        self.assertEqual(
+            result["H8"]["worker_end_to_final_commit_ms"],
+            result["H8"]["final_main_commit_ms"] - 3500,
+        )
+        self.assertEqual(
+            result["H8"]["worker_end_to_fan_in_ms"],
+            result["H8"]["worker_end_to_final_commit_ms"],
+        )
 
 
 class Registry(unittest.TestCase):

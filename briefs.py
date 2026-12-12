@@ -426,7 +426,9 @@ the collection internally consistent.
 Work directly on this repository and its real worktrees. Do NOT make a scratch clone or
 copy (git clone, cp -a, rsync, mktemp or a /tmp rehearsal) to try the merge; a scratch
 copy wastes time and risks integrating the wrong tree. Integrate the actual branches in
-place. The gates and review requirements are unchanged: recompute straight.html#top-speed
+place, one at a time in separate two-parent merges rather than an octopus merge. Clear
+any review already owed before starting the next merge. The gates and review requirements
+are unchanged: recompute straight.html#top-speed
 from the new tire circumference, final drive, rev limit and fifth gear; recompute
 thermal.html#pad-margin from the new pad ceiling and the recomputed top speed; re-derive
 main's status line whole; discharge every review item the combination creates; use the
