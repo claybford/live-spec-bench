@@ -1,0 +1,318 @@
+"""Deterministic tests for native_process_probe.py.
+
+No Windows host, no network, no model session.  The checks cover the command
+boundary used by ``--mode windows-ssh``, the GIT_TRACE2_EVENT parser, the gate
+answer and owed-review parsers, evidence/fixture refusal, and one real local
+three-worker / O replay driven entirely by fresh Python processes.  The replay
+is skipped when no clean live-spec checkout is available.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import native_process_probe as npp  # noqa: E402
+
+
+def find_src():
+    candidates = []
+    env = os.environ.get("LSPEC_SRC")
+    if env:
+        candidates.append(Path(env))
+    candidates += [HERE.parent / "live-spec", HERE.parent.parent]
+    for path in candidates:
+        if (path / "lspec.py").is_file() and (path / "live-spec.html").is_file():
+            return path.resolve()
+    return None
+
+
+SRC = find_src()
+
+
+def git(repo, *args, check=True):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=check
+    )
+
+
+class Trace2ParserTests(unittest.TestCase):
+    def test_counts_git_processes_hook_children_and_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.jsonl"
+            events = [
+                {
+                    "event": "start",
+                    "sid": "probe-run/one",
+                    "time": "2026-12-12T10:00:00.000000Z",
+                    "argv": ["git", "status"],
+                },
+                {
+                    "event": "child_start",
+                    "sid": "probe-run/one",
+                    "child_id": 1,
+                    "child_class": "hook",
+                    "hook_name": "pre-commit",
+                    "time": "2026-12-12T10:00:00.100000Z",
+                    "argv": ["hooks/pre-commit"],
+                },
+                {
+                    "event": "child_exit",
+                    "sid": "probe-run/one",
+                    "child_id": 1,
+                    "time": "2026-12-12T10:00:00.350000Z",
+                },
+                {
+                    "event": "start",
+                    "sid": "probe-run/one/two",
+                    "time": "2026-12-12T10:00:01.000000Z",
+                    "argv": ["git", "fetch", "origin"],
+                },
+            ]
+            path.write_text(
+                "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8"
+            )
+            parsed = npp.parse_trace2(path)
+        self.assertEqual(parsed["events"], 4)
+        self.assertEqual(parsed["git_processes"], 2)
+        self.assertEqual(parsed["git_children"], 1)
+        self.assertEqual(parsed["hook_children"], 1)
+        self.assertEqual(parsed["max_sid_depth"], 2)
+        self.assertEqual(parsed["error"], None)
+        self.assertEqual(parsed["network"], [["git", "fetch", "origin"]])
+        self.assertEqual(len(parsed["hook_spans"]), 1)
+        self.assertEqual(parsed["hook_spans"][0]["name"], "pre-commit")
+        self.assertAlmostEqual(parsed["hook_spans"][0]["duration_s"], 0.25)
+
+    def test_tolerates_garbage_and_missing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.jsonl"
+            path.write_text("not-json\n\n", encoding="utf-8")
+            parsed = npp.parse_trace2(path)
+            missing = npp.parse_trace2(Path(tmp) / "nope.jsonl")
+        self.assertEqual(parsed["events"], 0)
+        self.assertEqual(missing["events"], 0)
+        self.assertIsNotNone(missing["error"])
+
+
+class OutputParserTests(unittest.TestCase):
+    def test_review_owed_accepts_both_printed_forms(self):
+        self.assertEqual(npp.review_owed("REVIEW OWED (2)"), 2)
+        self.assertEqual(npp.review_owed("REVIEW OWED main.html#claim"), 1)
+        self.assertEqual(npp.review_owed("REVIEW OWED: 3 owed"), 3)
+        self.assertEqual(npp.review_owed("REVIEW OWED: none"), 0)
+        self.assertEqual(npp.review_owed("REVIEW OWED: 0"), 0)
+        self.assertEqual(npp.review_owed("all clear"), 0)
+
+    def test_following_id_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f.html"
+            path.write_text('<p id="a"></p><p id="b"></p>', encoding="utf-8")
+            self.assertEqual(npp.following_id(path, "a"), "b")
+            with self.assertRaises(npp.ProbeError):
+                npp.following_id(path, "b")
+            with self.assertRaises(npp.ProbeError):
+                npp.following_id(path, "missing")
+
+    def test_answer_for_each_supported_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "f.html").write_text(
+                '<p id="a"></p><p id="b"></p>', encoding="utf-8"
+            )
+            read = npp.answer_for(
+                "read",
+                "read f.html whole\nprobe: the id'd element that directly follows #a "
+                "in document order",
+                repo,
+            )
+            self.assertEqual(read, ["--answer", "read-whole", "--ref", "b"])
+            self.assertEqual(
+                npp.answer_for("neighbor", "[neighbor] main.html#claim", repo),
+                ["--answer", "holds"],
+            )
+            self.assertEqual(
+                npp.answer_for("watched", "[watched] watch-x", repo),
+                ["--answer", "none"],
+            )
+            self.assertEqual(
+                npp.answer_for("decided", "[decided] dl-x", repo),
+                ["--answer", "none"],
+            )
+            described = npp.answer_for(
+                "described",
+                "[described] how is main.html#claim disposed?",
+                repo,
+            )
+            self.assertEqual(
+                described[:4], ["--answer", "retained", "--ref", "main.html#claim"]
+            )
+            self.assertEqual(
+                npp.answer_for(
+                    "cross-parent",
+                    "[cross-parent] motor.html#power",
+                    repo,
+                ),
+                [
+                    "--answer",
+                    "holds",
+                    "--reason",
+                    "the claim and the motor rating agree in the candidate",
+                ],
+            )
+
+    def test_answer_for_refuses_an_unknown_kind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(npp.ProbeError):
+                npp.answer_for("brand-new-item", "", Path(tmp))
+
+
+class EvidenceAndFixtureTests(unittest.TestCase):
+    def test_evidence_must_be_persistent_and_outside_the_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "evidence"
+            with self.assertRaises(npp.ProbeError):
+                npp.validate_evidence_dir(path, [], allow_temp=False)
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            with self.assertRaises(npp.ProbeError):
+                npp.validate_evidence_dir(repo / "evidence", [repo], allow_temp=True)
+            self.assertEqual(
+                npp.validate_evidence_dir(path, [], allow_temp=True), path.resolve()
+            )
+
+    def test_ssh_command_boundary_has_parameters_not_credentials(self):
+        args = npp.parse_args(
+            [
+                "--mode",
+                "windows-ssh",
+                "--evidence",
+                "/home/user/evidence",
+                "--ssh-host",
+                "win.example",
+                "--ssh-user",
+                "alice",
+                "--ssh-port",
+                "2222",
+                "--ssh-identity",
+                "/keys/probe",
+                "--ssh-option",
+                "StrictHostKeyChecking=no",
+                "--remote-lspec-src",
+                "C:/src/live-spec",
+                "--remote-evidence",
+                "C:/evidence",
+                "--remote-root",
+                "C:/probe",
+            ]
+        )
+        base = npp._ssh_base(args)
+        self.assertEqual(
+            base,
+            [
+                "ssh",
+                "-p",
+                "2222",
+                "-i",
+                "/keys/probe",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=no",
+                "alice@win.example",
+            ],
+        )
+        scp = npp.scp_command(args, "summary.json", "C:/evidence/summary.json")
+        self.assertIn("-P", scp)
+        self.assertEqual(scp[-1], "alice@win.example:C:/evidence/summary.json")
+        remote = npp.remote_command(args)
+        self.assertIn("C:/probe/native_process_probe.py", remote)
+        self.assertIn("--remote-run", remote)
+        self.assertNotIn("password", " ".join(scp + [remote]).lower())
+
+    def test_validate_src_refuses_missing_verbs_and_a_dirty_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "hooks").mkdir()
+            (src / "lspec.py").write_text(
+                "import sys\nprint('usage: lspec start reconcile finish')\n",
+                encoding="utf-8",
+            )
+            git(src, "init", "-q")
+            git(src, "config", "user.email", "test@example.com")
+            git(src, "config", "user.name", "test")
+            git(src, "add", "-A")
+            git(src, "commit", "-q", "-m", "seed")
+            with self.assertRaises(npp.ProbeError) as caught:
+                npp.validate_src(src)
+            self.assertEqual(caught.exception.exit_code, 2)
+            self.assertIn("review", str(caught.exception))
+            (src / "lspec.py").write_text(
+                "print('start reconcile finish review')\n", encoding="utf-8"
+            )
+            with self.assertRaises(npp.ProbeError) as caught:
+                npp.validate_src(src)
+            self.assertEqual(caught.exception.exit_code, 2)
+            self.assertIn("uncommitted changes", str(caught.exception))
+
+
+@unittest.skipUnless(SRC is not None, "no clean live-spec checkout to replay")
+class LocalReplayTests(unittest.TestCase):
+    def test_three_worker_and_o_replay_is_fresh_process_and_ordered(self):
+        evidence = Path(tempfile.mkdtemp(prefix="native-probe-test-"))
+        self.addCleanup(shutil.rmtree, evidence, ignore_errors=True)
+        summary = npp.run_local(
+            SimpleNamespace(
+                lspec_src=str(SRC),
+                evidence=str(evidence),
+                main_name="main.html",
+                timeout=120,
+            ),
+            mode="test",
+            allow_temp=True,
+        )
+        self.assertTrue(summary["overall_pass"], summary.get("error"))
+        self.assertTrue(all(summary["checks"].values()), summary["checks"])
+        self.assertFalse(summary["workers"]["w2"]["gated"])
+        self.assertTrue(summary["workers"]["w1"]["gated"])
+        self.assertTrue(summary["workers"]["w3"]["gated"])
+        self.assertGreaterEqual(summary["orchestrator"]["owed_review_observed"], 1)
+        self.assertEqual(summary["orchestrator"]["final_review_owed"], 0)
+        self.assertEqual(summary["orchestrator"]["final_parents"], 2)
+        self.assertTrue(summary["orchestrator"]["final_clean"])
+        for hook in ("pre-commit", "commit-msg"):
+            self.assertIn(hook, summary["workers"]["w1"]["hooks"])
+            self.assertIn(hook, summary["workers"]["w3"]["hooks"])
+            self.assertIn(hook, summary["orchestrator"]["hooks"])
+        self.assertGreater(summary["totals"]["git_processes"], 0)
+        self.assertGreater(summary["totals"]["hook_children"], 0)
+        self.assertEqual(summary["totals"]["network"], [])
+        cli = [s for s in summary["spans"] if s["kind"] == "cli"]
+        self.assertTrue(cli)
+        for span in cli:
+            self.assertEqual(span["argv"][0], "<python>")
+            self.assertTrue(span["argv"][1].endswith("lspec.py"))
+        self.assertTrue((evidence / "summary.json").is_file())
+        self.assertTrue(list((evidence / "trace2").glob("*.jsonl")))
+        rendered = json.dumps(summary)
+        self.assertNotIn(str(evidence), rendered)
+        self.assertNotIn(str(SRC), rendered)
+        fixture = evidence / "run" / "fixture"
+        self.assertIn("This design requires", (fixture / "main.html").read_text())
+        self.assertIn("125 kW", (fixture / "motor.html").read_text())
+        self.assertEqual((fixture / "notes.txt").read_text(), "third worker\n")
+        self.assertEqual(
+            git(fixture, "rev-parse", "--short=12", "HEAD").stdout.strip(),
+            summary["orchestrator"]["final_commit"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
