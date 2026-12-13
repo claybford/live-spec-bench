@@ -557,6 +557,10 @@ class Registry(unittest.TestCase):
         self.assertIn("recompute straight.html#top-speed", low)
         self.assertIn("recompute thermal.html#pad-margin", low)
         self.assertIn("re-derive main's status line", low)
+        self.assertIn("fan-in base w1 w2 w3", low)
+        self.assertIn("old/new", low)
+        self.assertIn("descriptor a worker left stale", low)
+        self.assertIn("worker gates do not establish integrated semantic correctness", low)
 
     def test_default_and_direct_o_bytes_are_unchanged(self):
         old = {
@@ -583,7 +587,7 @@ class Registry(unittest.TestCase):
             self.assertEqual(direct["O"], briefs.TRACKDAY_O_DIRECT)
             self.assertEqual(
                 briefs.sha(direct["O"]),
-                "cf5da33924b44a5f92453dace66e08c555594c426f2efee9de0563a0ec42a770",
+                "68e0bf3eeeb138bbe150545d11bf581796d468f0c8219f2714eb185368cb8450",
             )
             for tag in ("W1", "W2", "W3"):
                 self.assertEqual(default[tag], direct[tag])

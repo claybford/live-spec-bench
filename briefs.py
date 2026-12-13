@@ -423,6 +423,12 @@ repository; each worked in its own worktree. Your job is fan-in: integrate all t
 branches into `main`, recompute the cross-scope arithmetic, and leave a clean tree with
 the collection internally consistent.
 
+Before merging, determine the workers' common base with `git merge-base main w1`, then
+run `python3 lspec.py fan-in BASE w1 w2 w3`, substituting that commit for BASE. Treat
+the whole-event old/new report as your integration worklist: judge every changed source
+and affected view against the track-day event, including any descriptor a worker left
+stale. Worker gates do not establish integrated semantic correctness.
+
 Work directly on this repository and its real worktrees. Do NOT make a scratch clone or
 copy (git clone, cp -a, rsync, mktemp or a /tmp rehearsal) to try the merge; a scratch
 copy wastes time and risks integrating the wrong tree. Integrate the actual branches in
