@@ -21,8 +21,8 @@ real-time protection on with no path exclusions. A <code>READY</code> canary pas
 branches. The adapter then aborted before O: the just-added fail-closed home check returned nonzero for
 all three workers because <code>rmtree</code> could not unlink opencode's read-only snapshot objects. That
 is an apparatus defect, not a model failure; the failed attempt is preserved. The cause was reproduced
-directly, <code>force_rmtree</code> was corrected to clear the read-only bit on the failing path and its
-parent, and the orchestrator was then run once on the same fixture and the same worker branches. Its home
+directly and <code>force_rmtree</code> was corrected to clear the read-only bit; the orchestrator was then
+run once on the same fixture and the same worker branches. Its home
 was removed (<code>home_removed=true</code>). No worker was rerun and no model state was reused: O is a
 fresh cold session.</p>
 <p>The resume inserted 231.805 s between the last worker end and O start. That wait is not work, so the
