@@ -12,10 +12,29 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+def force_rmtree(path):
+    """Remove a tree whose git objects are read-only (Windows refuses those)."""
+    def clear(func, target, _exc):
+        for path in (target, os.path.dirname(target)):
+            try:
+                os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+            except OSError:
+                pass
+        try:
+            func(target)
+        except OSError:
+            pass
+    try:
+        shutil.rmtree(path, onexc=clear)
+    except TypeError:  # Python < 3.12
+        shutil.rmtree(path, onerror=clear)
 
 
 def main(argv=None):
@@ -122,7 +141,17 @@ def main(argv=None):
             env=env,
             check=False,
         )
-    shutil.rmtree(home, ignore_errors=True)
+    removed = False
+    for _ in range(20):
+        force_rmtree(home)
+        if not home.exists():
+            removed = True
+            break
+        time.sleep(0.5)
+    if not removed:
+        (ev / "metrics" / f"{args.name}.home-leftover").write_text(
+            str(home), encoding="utf-8"
+        )
     print(
         json.dumps(
             {
@@ -132,10 +161,11 @@ def main(argv=None):
                 "end_ms": end,
                 "head": head.stdout.strip(),
                 "metrics": metrics.exists(),
+                "home_removed": removed,
             }
         )
     )
-    return rc
+    return rc if removed else 1
 
 
 if __name__ == "__main__":
