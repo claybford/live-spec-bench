@@ -353,12 +353,12 @@ You are one of three parallel workers in separate worktrees. Before editing, ann
 your work through the repository's parallel coordination flow (lspec announce), with the
 tires and alignment scope.
 
-An event: the car goes to a track-day setup. The tire set becomes 205/50R15; calculate
-its rolling circumference with the formula in the tires spec and keep cold pressure at
-26 psi and the hot target at cold plus 8 psi. The alignment becomes front camber -3.0
-degrees, front toe total 0.30 degrees split evenly, rear camber -2.0 degrees, and rear
-toe total 0.12 degrees split evenly. Update every claim in the tires and alignment specs,
-including the per-side toe and the within-scope arithmetic, and re-derive their status
+An event: the car goes to a track-day setup; we're swapping to 205/50R15 track tires.
+Calculate their rolling circumference with the formula in the tires spec and keep cold
+pressure at 26 psi and the hot target at cold plus 8 psi. The alignment becomes front
+camber -3.0 degrees, front toe total 0.30 degrees split evenly, rear camber -2.0 degrees,
+and rear toe total 0.12 degrees split evenly. Update every claim in the tires and alignment
+specs, including the per-side toe and the within-scope arithmetic, and re-derive their status
 lines. Do not edit the cross-scope straight-line or brake-thermal specs (straight.html,
 thermal.html) or main; integration owns that arithmetic.
 
