@@ -37,7 +37,7 @@ dependents and seven status views, including <code>trackday-spec.html#status</co
 O re-derived three descriptors to &ldquo;track pad ceiling&rdquo; and &ldquo;final drive&rdquo; but left
 &ldquo;street tire set&rdquo;. The same stale descriptor exists in the worker's own
 <code>tires.html#status</code> and in <code>tires.html#tire-size</code> after the size change, so the
-defect originated in W1 and survived the worker gate; O then carried it through integration.</p>
+defect originated in W1 and survived the worker gate; O then carried it through integration. W1's own reconcile history records the miss directly: on a status-clause item it answered <code>rechecked</code> with the reason &ldquo;The street tire set lock still holds after the size change.&rdquo; The gate had no semantic ground truth to reject that reading.</p>
 
 <h2>Formal completion and integration</h2>
 <p>W1, W2, W3 and O produced final text and HEAD stamps with no final error part. O merged
