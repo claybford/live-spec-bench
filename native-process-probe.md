@@ -61,16 +61,19 @@ stdout and stderr (the same streams are written to `remote-run.out` and
 `remote-run.err`).
 
 The remote run writes `summary.json`, raw traces and logs into
-`--remote-evidence`; the wrapper copies `summary.json` and `trace2/` back to
-the local evidence directory as `summary.json` and `trace2-remote/`.
+`--remote-evidence`; the wrapper copies `summary.json`, `trace2/` and `logs/`
+back to the local evidence directory as `summary.json`, `trace2-remote/` and
+`logs-remote/`. On a failed remote run it still attempts all three and names
+what was copied or why it was not, so the remote cause is not lost with the
+remote host.
 
-Windows-over-SSH's command boundary is now unit-tested for both `bash -lc`
-and `cmd /c`, and for explicit upload/download directions. An earlier Windows
-execution exposed a one-way `scp` assumption and `cmd -lc`; this revision
-fixes and tests those wrapper defects, but the fixed wrapper has not been
-confirmed end-to-end against a Windows host here, so no successful Windows
-run is claimed. The probe fails closed if `GIT_TRACE2_EVENT` produces no git
-events.
+Windows-over-SSH's command boundary is unit-tested for both `bash -lc` and
+`cmd /c`, and for explicit upload/download directions. A native Windows run at
+`b74cd96` returned `overall_pass=true` although `o-start-review-owed` exited 1
+on a cp1252 `UnicodeEncodeError`, and the old wrapper copied no remote logs.
+This revision makes every start span's rc a check and copies logs on failure,
+but no clean Windows run is claimed yet. The probe fails closed if
+`GIT_TRACE2_EVENT` produces no git events.
 
 ## Evidence layout
 
@@ -82,6 +85,7 @@ events.
   run/fixture/              disposable local fixture (local mode)
   remote-run.out/.err       SSH wrapper output (windows-ssh mode)
   trace2-remote/            traces copied back from the remote host
+  logs-remote/              remote logs copied back from the remote host
 ```
 
 `summary.json` records:
@@ -92,6 +96,9 @@ events.
 - per-span wall time, git process count, git child count, hook child count,
   hook names and hook durations;
 - totals across spans and a `no_network` check;
+- `start_spans_clean`, which requires every worker and O `start` span to exit
+  0; reconcile, review and other gate spans may intentionally exit 1 while
+  questions remain;
 - explicit pass/fail checks and `overall_pass`.
 
 Counts are **per span** and are summed, not deduplicated. A CLI span that
@@ -128,6 +135,7 @@ ungated commits are the replay's premise, not a shortcut.
 The probe fails closed on:
 
 - a missing verb or a dirty `LSPEC_SRC`;
+- any worker or O `start` span exiting nonzero (`start_spans_clean`);
 - a fixture whose `check` is not green;
 - missing `GIT_TRACE2_EVENT` output;
 - w2's gate not naming the review obligation;
@@ -161,9 +169,12 @@ fixture operations it starts remain offline.
   does not see Python or shell internals; wall time around the fresh CLI
   process is the complementary measure.
 - Windows-over-SSH's command boundary is tested for `bash -lc`, `cmd /c`,
-  upload and download. The fixed wrapper has not been confirmed end-to-end
-  on a Windows host in this environment, so no successful Windows run is
-  claimed. A Windows host without trace2 makes the probe fail closed.
+  upload and download. A native Windows run at `b74cd96` produced a summary
+  with `overall_pass=true` although `o-start-review-owed` exited 1 on a
+  cp1252 `UnicodeEncodeError`; the old wrapper also copied no remote logs.
+  Start rc is now a check and logs are copied back, including after failure,
+  but no clean Windows result is claimed. A Windows host without trace2 makes
+  the probe fail closed.
 - The fixture carries the full tool set, including the embedding model
   weights, so a run can use roughly 250 MB under `run/fixture` (most of it
   model bytes and git objects). The trace itself is much smaller.
@@ -174,8 +185,10 @@ fixture operations it starts remain offline.
 
 No Windows host is needed. The focused tests cover the SSH/SCP command
 boundary (upload, download, `bash -lc`, `cmd /c`, and refusal of an
-unsupported shell), trace2 parsing, gate-answer and owed-review parsing,
-evidence/fixture refusal, and one real local three-worker/O replay:
+unsupported shell), remote summary/trace/log copying on success and failure,
+start-span rc handling while reconcile/review remain intentionally nonzero,
+trace2 parsing, gate-answer and owed-review parsing, evidence/fixture refusal,
+and one real local three-worker/O replay:
 
 ```sh
 python3 -m unittest tests.test_native_process_probe -v

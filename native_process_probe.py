@@ -35,6 +35,7 @@ Evidence (outside the repository, on persistent storage):
   <evidence>/summary.json       sanitized summary (no absolute paths)
   <evidence>/trace2/*.jsonl     raw GIT_TRACE2_EVENT streams
   <evidence>/logs/*.out|.err    raw command output (paths allowed; raw evidence)
+  <evidence>/logs-remote/       remote logs copied back after a Windows run
 
 Exit status: 0 all checks passed; 1 a probe check failed; 2 invalid input or
 fixture (including a dirty LSPEC_SRC or a missing required verb).
@@ -65,6 +66,11 @@ PROBE_VERSION = 1
 DEFAULT_MAIN = "main.html"
 BASE_BRANCH = "main"
 WORKER_BRANCHES = ("w1", "w2", "w3")
+START_SPANS = tuple("%s-start" % role for role in WORKER_BRANCHES) + (
+    "o-start",
+    "o-start-review-owed",
+    "o-start-final",
+)
 REQUIRED_VERBS = ("start", "reconcile", "finish", "review")
 TEMP_PREFIXES = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
 REVIEW_OWED_RE = re.compile(r"REVIEW OWED(?:\s*\((\d+)\)|\s*:?\s*([^\n]*))?", re.I)
@@ -137,6 +143,16 @@ def sanitize_text(text, roots):
 
 def sanitize_argv(argv, roots):
     return [sanitize_text(a, roots) for a in argv]
+
+
+def start_spans_ok(records):
+    """True only when every expected start span ran and exited 0.
+
+    Reconcile, review and other gate spans may intentionally exit 1 while
+    they still have questions to answer; start has no such contract.
+    """
+    seen = {rec.name: rec.rc for rec in records if rec.name in START_SPANS}
+    return set(seen) == set(START_SPANS) and all(rc == 0 for rc in seen.values())
 
 
 def network_commands(start_events):
@@ -1073,6 +1089,11 @@ def orchestrator(runner, repo, workers, started):
             % (merge3_attempt.stdout + merge3_attempt.stderr)[-1600:]
         )
     owed = runner.cli("o-start-review-owed", "O", repo, "start", session="probe-O")
+    if owed.rc != 0:
+        raise ProbeError(
+            "O start with owed review exited %d:\n%s"
+            % (owed.rc, (owed.stdout + owed.stderr)[-2000:])
+        )
     owed_count = review_owed(owed.stdout)
     if owed_count < 1:
         raise ProbeError(
@@ -1167,6 +1188,11 @@ def orchestrator(runner, repo, workers, started):
         runner, repo, "O", "o-merge-w3", "docs: merge w3", commit3.trace_file
     )
     final_start = runner.cli("o-start-final", "O", repo, "start", session="probe-O")
+    if final_start.rc != 0:
+        raise ProbeError(
+            "O final start exited %d:\n%s"
+            % (final_start.rc, (final_start.stdout + final_start.stderr)[-2000:])
+        )
     final_owed = review_owed(final_start.stdout)
     status = runner.git(
         "o-status-final", "O", repo, "status", "--porcelain=v1", session="probe-O"
@@ -1283,7 +1309,7 @@ def summarize(runner, src_info, fixture_info, workers, o_info, checks, error=Non
         "The bench-carried tool lacks announce/claim/board; this probe does not copy live-spec's tool. The fixture uses the LSPEC_SRC tool, and the probe deliberately does not use announce or claims.",
         "w2's branch commit and O's w2 merge are intentionally ungated, mirroring live-spec's ParallelCandidateErrors replay, so the owed review survives to O; every other commit runs through the real hooks.",
         "GIT_TRACE2_EVENT records git processes and git-visible hook children, not Python or shell internals; wall time covers the fresh CLI process.",
-        "Windows-over-SSH is implemented and unit-tested at the command boundary, but was not executed in this environment.",
+        "Windows-over-SSH is implemented and unit-tested at the command boundary. A native Windows run returned overall_pass true despite a nonzero start span; this revision requires every start span to exit 0 and copies remote summary, trace2 and logs, including after failure. No clean Windows result is claimed.",
         "No model sessions and no network during measured operations: no remotes, no tracking imports, LSPEC_NO_WARM and LSPEC_NO_VERSION set.",
     ]
     return {
@@ -1425,6 +1451,7 @@ def run_local(args, mode="local-linux", allow_temp=False):
         error = str(exc)
         error_code = getattr(exc, "exit_code", 1)
         base = None
+    checks["start_spans_clean"] = start_spans_ok(runner.records)
     fixture_info = {
         "base_commit": base,
         "branches": {
@@ -1544,6 +1571,61 @@ def remote_failure_text(result):
     return "\n".join(chunks) or "(no output)"
 
 
+def _remote_join(args, *parts):
+    """Join a remote evidence path without losing a Windows drive letter."""
+    base = str(args.remote_evidence).replace("\\", "/").rstrip("/")
+    return "/".join([base] + [str(part).strip("/") for part in parts])
+
+
+def _scp_download(args, remote, local, recursive=False):
+    result = subprocess.run(
+        scp_command(args, remote, local, direction="download", recursive=recursive),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return False, remote_failure_text(result)
+    return True, ""
+
+
+def copy_remote_evidence(args, local_evidence):
+    """Copy summary, trace2 and logs back, including after a failed run.
+
+    Returns ``(copied, errors)``. Callers decide whether a missing artifact is
+    fatal: on success all three are required; on failure the attempt is made
+    so the remote cause is not lost with the remote host.
+    """
+    local_evidence = Path(local_evidence)
+    items = (
+        (
+            "summary",
+            _remote_join(args, "summary.json"),
+            local_evidence / "summary.json",
+            False,
+        ),
+        (
+            "trace2",
+            _remote_join(args, "trace2"),
+            local_evidence / "trace2-remote",
+            True,
+        ),
+        ("logs", _remote_join(args, "logs"), local_evidence / "logs-remote", True),
+    )
+    copied = []
+    errors = []
+    for label, remote, local, recursive in items:
+        if local.is_dir():
+            shutil.rmtree(local)
+        elif local.exists():
+            local.unlink()
+        ok, err = _scp_download(args, remote, local, recursive=recursive)
+        if ok:
+            copied.append(label)
+        else:
+            errors.append("%s (%s): %s" % (label, remote, err))
+    return copied, errors
+
+
 def remote_command(args):
     remote_script = args.remote_script or (
         str(Path(args.remote_root or ".").as_posix()) + "/native_process_probe.py"
@@ -1605,38 +1687,25 @@ def run_windows_ssh(args):
     )
     (local_evidence / "remote-run.out").write_text(result.stdout, encoding="utf-8")
     (local_evidence / "remote-run.err").write_text(result.stderr, encoding="utf-8")
+    copied, copy_errors = copy_remote_evidence(args, local_evidence)
     if result.returncode != 0:
+        note = "copied: %s" % (", ".join(copied) or "none")
+        if copy_errors:
+            note += "; copy errors: " + "; ".join(copy_errors)
         raise ProbeError(
-            "remote probe failed (rc %d):\n%s"
-            % (result.returncode, remote_failure_text(result))
+            "remote probe failed (rc %d):\n%s\nremote evidence: %s"
+            % (result.returncode, remote_failure_text(result), note)
         )
-    remote_summary = str(Path(args.remote_evidence).as_posix()) + "/summary.json"
-    subprocess.run(
-        scp_command(
-            args,
-            remote_summary,
-            local_evidence / "summary.json",
-            direction="download",
-        ),
-        check=True,
-    )
-    remote_trace = str(Path(args.remote_evidence).as_posix()) + "/trace2"
-    subprocess.run(
-        scp_command(
-            args,
-            remote_trace,
-            local_evidence / "trace2-remote",
-            direction="download",
-            recursive=True,
-        ),
-        check=True,
-    )
+    if copy_errors:
+        raise ProbeError(
+            "remote probe passed but evidence copy failed:\n" + "\n".join(copy_errors)
+        )
     summary = json.loads((local_evidence / "summary.json").read_text(encoding="utf-8"))
     summary["probe"]["mode"] = "windows-ssh"
     summary["probe"]["platform_remote"] = summary["probe"].get("platform")
     summary["limitations"].append(
         "The remote run completed over SSH; its raw trace2 was copied back to "
-        "trace2-remote/."
+        "trace2-remote/ and its logs to logs-remote/."
     )
     write_summary(local_evidence, summary)
     return summary

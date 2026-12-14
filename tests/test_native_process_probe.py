@@ -204,6 +204,48 @@ class OutputParserTests(unittest.TestCase):
                 npp.answer_for("brand-new-item", "", Path(tmp))
 
 
+class StartSpanTests(unittest.TestCase):
+    def test_start_rc_is_required_while_reconcile_and_review_may_be_nonzero(self):
+        records = [SimpleNamespace(name=name, rc=0) for name in npp.START_SPANS]
+        records += [
+            SimpleNamespace(name="w1-reconcile", rc=1),
+            SimpleNamespace(name="o-review", rc=1),
+            SimpleNamespace(name="w2-commit-ungated", rc=0),
+        ]
+        self.assertTrue(npp.start_spans_ok(records))
+        next(r for r in records if r.name == "o-start-review-owed").rc = 1
+        self.assertFalse(npp.start_spans_ok(records))
+
+    def test_missing_start_span_is_not_clean(self):
+        records = [SimpleNamespace(name=name, rc=0) for name in npp.START_SPANS[:-1]]
+        self.assertFalse(npp.start_spans_ok(records))
+
+    def test_overall_pass_requires_start_spans_clean(self):
+        runner = SimpleNamespace(
+            evidence=Path("/evidence"),
+            fixture=Path("/fixture"),
+            python="python",
+            records=[],
+        )
+        summary = npp.summarize(
+            runner,
+            {
+                "path": Path("/src"),
+                "commit": "0" * 40,
+                "lspec_py_sha256": "0" * 64,
+                "main_html_sha256": "0" * 64,
+                "has_announce": True,
+                "has_claim": True,
+                "has_board": True,
+            },
+            {"base_commit": "0" * 40, "branches": {}},
+            {},
+            {},
+            {"start_spans_clean": False},
+        )
+        self.assertFalse(summary["overall_pass"])
+
+
 class EvidenceAndFixtureTests(unittest.TestCase):
     def test_evidence_must_be_persistent_and_outside_the_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -387,6 +429,94 @@ class EvidenceAndFixtureTests(unittest.TestCase):
         self.assertIn("shell banner", str(caught.exception))
         self.assertIn("probe stdout", str(caught.exception))
 
+    def test_successful_remote_run_copies_summary_trace_and_logs(self):
+        args = ssh_args()
+        args.no_upload = True
+        args.timeout = 1
+        payload = {
+            "probe": {"platform": "Windows-11"},
+            "limitations": [],
+            "checks": {},
+            "overall_pass": True,
+        }
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == "ssh":
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="probe stdout\n", stderr=""
+                )
+            destination = Path(cmd[-1])
+            if cmd[-2].endswith("summary.json"):
+                destination.write_text(json.dumps(payload), encoding="utf-8")
+            elif cmd[-1].endswith("trace2-remote"):
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "000-w1-start.jsonl").write_text("{}\n")
+            elif cmd[-1].endswith("logs-remote"):
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "049-o-start-review-owed.err").write_text(
+                    "UnicodeEncodeError\n"
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "evidence"
+            local.mkdir()
+            with mock.patch.object(
+                npp, "validate_evidence_dir", return_value=local
+            ), mock.patch.object(npp.subprocess, "run", side_effect=fake_run):
+                summary = npp.run_windows_ssh(args)
+            self.assertEqual(summary["probe"]["mode"], "windows-ssh")
+            self.assertEqual(summary["probe"]["platform_remote"], "Windows-11")
+            self.assertTrue((local / "summary.json").is_file())
+            self.assertTrue((local / "trace2-remote" / "000-w1-start.jsonl").is_file())
+            self.assertTrue(
+                (local / "logs-remote" / "049-o-start-review-owed.err").is_file()
+            )
+
+    def test_failed_remote_run_still_copies_available_logs(self):
+        args = ssh_args()
+        args.no_upload = True
+        args.timeout = 1
+        payload = {
+            "probe": {"platform": "Windows-11"},
+            "limitations": [],
+            "checks": {},
+            "overall_pass": False,
+        }
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == "ssh":
+                return subprocess.CompletedProcess(
+                    cmd, 1, stdout="probe stdout\n", stderr="UnicodeEncodeError\n"
+                )
+            destination = Path(cmd[-1])
+            if cmd[-2].endswith("summary.json"):
+                destination.write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[-1].endswith("logs-remote"):
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "049-o-start-review-owed.err").write_text(
+                    "UnicodeEncodeError\n"
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="trace2 not present\n"
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "evidence"
+            local.mkdir()
+            with mock.patch.object(
+                npp, "validate_evidence_dir", return_value=local
+            ), mock.patch.object(npp.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(npp.ProbeError) as caught:
+                    npp.run_windows_ssh(args)
+            self.assertTrue(
+                (local / "logs-remote" / "049-o-start-review-owed.err").is_file()
+            )
+            self.assertIn("copied: summary, logs", str(caught.exception))
+            self.assertIn("trace2 not present", str(caught.exception))
+
     def test_validate_src_refuses_missing_verbs_and_a_dirty_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)
@@ -430,6 +560,7 @@ class LocalReplayTests(unittest.TestCase):
         )
         self.assertTrue(summary["overall_pass"], summary.get("error"))
         self.assertTrue(all(summary["checks"].values()), summary["checks"])
+        self.assertTrue(summary["checks"]["start_spans_clean"])
         self.assertFalse(summary["workers"]["w2"]["gated"])
         self.assertTrue(summary["workers"]["w1"]["gated"])
         self.assertTrue(summary["workers"]["w3"]["gated"])
