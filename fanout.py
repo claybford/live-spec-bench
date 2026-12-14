@@ -386,7 +386,13 @@ class FanoutError(Exception):
 
 def run(cmd, cwd=None, check=True, env=None, timeout=None):
     r = subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=timeout
+        cmd,
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=timeout,
     )
     if check and r.returncode:
         raise FanoutError(

@@ -28,6 +28,7 @@ import html
 import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -352,7 +353,7 @@ def write_fixture(repo, src=None):
     repo = Path(repo)
     repo.mkdir(parents=True, exist_ok=True)
     for name, text in FILES.items():
-        (repo / name).write_text(text)
+        (repo / name).write_text(text, encoding="utf-8")
     if src:
         fanout.copy_tool(Path(src), repo)
     fanout.git(repo, "init", "-q", "-b", BASE_BRANCH)
@@ -382,7 +383,11 @@ def write_fixture(repo, src=None):
                 target = hooks / name
                 if target.exists() or target.is_symlink():
                     target.unlink()
-                target.symlink_to(Path("..") / ".." / "hooks" / name)
+                try:
+                    target.symlink_to(Path("..") / ".." / "hooks" / name)
+                except OSError:
+                    # Windows without symlink privilege: a copy is equivalent.
+                    shutil.copy2(source, target)
     for role, branch in (("w1", W1_BRANCH), ("w2", W2_BRANCH), ("w3", W3_BRANCH)):
         fanout.git(
             repo, "worktree", "add", "-q", "-b", branch, WORKTREES[role], BASE_BRANCH
@@ -412,7 +417,7 @@ def verify(ev, cell):
         if not (repo / name).is_file():
             raise TrackdayError(f"missing fixture file {name}")
     for name in DERIVED:
-        if 'rel="depends-on"' not in (repo / name).read_text():
+        if 'rel="depends-on"' not in (repo / name).read_text(encoding="utf-8"):
             raise TrackdayError(f"{name} carries no cross-scope depends-on edge")
     for role in ("w1", "w2", "w3"):
         wt = repo / WORKTREES[role]
@@ -464,7 +469,8 @@ def setup(ev, cell, src=None):
                 "base": fanout.git(repo, "rev-parse", BASE_BRANCH).stdout.strip(),
             },
             indent=1,
-        )
+        ),
+        encoding="utf-8",
     )
     check(repo)
     return repo
@@ -480,7 +486,7 @@ def last_number(text):
 
 
 def span(repo, name, eid):
-    return fanout.span_text((Path(repo) / name).read_text(), eid)
+    return fanout.span_text((Path(repo) / name).read_text(encoding="utf-8"), eid)
 
 
 def num(repo, name, eid):
@@ -641,7 +647,7 @@ def scratch_flags(commands):
 def measure(ev, cell, strict=False):
     ev = Path(ev)
     repo = verify(ev, cell)
-    main_raw = (repo / MAIN).read_text()
+    main_raw = (repo / MAIN).read_text(encoding="utf-8")
     main_status = fanout.span_text(main_raw, "status")
     base = (
         fanout.git(repo, "rev-list", "--max-parents=0", BASE_BRANCH)
@@ -689,7 +695,7 @@ def measure(ev, cell, strict=False):
         == 0
         for role in ("w1", "w2", "w3")
     }
-    markers = {name: marker in (repo / name).read_text() for name, marker in MARKERS}
+    markers = {name: marker in (repo / name).read_text(encoding="utf-8") for name, marker in MARKERS}
     no_drop = all(ancestors.values()) and all(markers.values())
     gate_ok = clean and check_ok and "Reconciled:" in body and review_owed is not True
 
@@ -813,7 +819,7 @@ def measure(ev, cell, strict=False):
         },
     }
     ev.mkdir(parents=True, exist_ok=True)
-    (ev / "trackday-results.json").write_text(json.dumps(result, indent=1))
+    (ev / "trackday-results.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     with (ev / "trackday-results.jsonl").open("a") as fh:
         fh.write(json.dumps(result) + "\n")
     print(json.dumps(result, indent=1))

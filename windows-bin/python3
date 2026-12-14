@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "/c/Users/user/AppData/Local/Programs/Python/Python314/python.exe" "$@"
