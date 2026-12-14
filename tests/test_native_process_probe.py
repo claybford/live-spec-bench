@@ -23,6 +23,15 @@ sys.path.insert(0, str(HERE))
 import native_process_probe as npp  # noqa: E402
 
 
+def has_subprocess_trace(path):
+    try:
+        return "LSPEC_SUBPROCESS_TRACE" in (path / "lspec.py").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        return False
+
+
 def find_src():
     candidates = []
     env = os.environ.get("LSPEC_SRC")
@@ -30,7 +39,11 @@ def find_src():
         candidates.append(Path(env))
     candidates += [HERE.parent / "live-spec", HERE.parent.parent]
     for path in candidates:
-        if (path / "lspec.py").is_file() and (path / "live-spec.html").is_file():
+        if (
+            (path / "lspec.py").is_file()
+            and (path / "live-spec.html").is_file()
+            and has_subprocess_trace(path)
+        ):
             return path.resolve()
     return None
 
@@ -451,6 +464,13 @@ class EvidenceAndFixtureTests(unittest.TestCase):
             elif cmd[-1].endswith("trace2-remote"):
                 destination.mkdir(parents=True, exist_ok=True)
                 (destination / "000-w1-start.jsonl").write_text("{}\n")
+            elif cmd[-1].endswith("subprocess-remote"):
+                destination.mkdir(parents=True, exist_ok=True)
+                span = destination / "000-w1-start"
+                span.mkdir()
+                (span / "lspec-subprocess-41-abc.jsonl").write_text(
+                    '{"schema":"lspec-subprocess-trace-v1"}\n'
+                )
             elif cmd[-1].endswith("logs-remote"):
                 destination.mkdir(parents=True, exist_ok=True)
                 (destination / "049-o-start-review-owed.err").write_text(
@@ -469,6 +489,14 @@ class EvidenceAndFixtureTests(unittest.TestCase):
             self.assertEqual(summary["probe"]["platform_remote"], "Windows-11")
             self.assertTrue((local / "summary.json").is_file())
             self.assertTrue((local / "trace2-remote" / "000-w1-start.jsonl").is_file())
+            self.assertTrue(
+                (
+                    local
+                    / "subprocess-remote"
+                    / "000-w1-start"
+                    / "lspec-subprocess-41-abc.jsonl"
+                ).is_file()
+            )
             self.assertTrue(
                 (local / "logs-remote" / "049-o-start-review-owed.err").is_file()
             )
@@ -499,6 +527,10 @@ class EvidenceAndFixtureTests(unittest.TestCase):
                     "UnicodeEncodeError\n"
                 )
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[-1].endswith("subprocess-remote"):
+                return subprocess.CompletedProcess(
+                    cmd, 1, stdout="", stderr="subprocess trace not present\n"
+                )
             return subprocess.CompletedProcess(
                 cmd, 1, stdout="", stderr="trace2 not present\n"
             )
@@ -543,6 +575,282 @@ class EvidenceAndFixtureTests(unittest.TestCase):
             self.assertIn("uncommitted changes", str(caught.exception))
 
 
+class SubprocessTraceTests(unittest.TestCase):
+    def _record(self, **overrides):
+        record = {
+            "schema": npp.SUBPROCESS_SCHEMA,
+            "time": "2026-12-14T10:00:00.000+00:00",
+            "process": 41,
+            "call_function": "git",
+            "call_line": 728,
+            "call_file": "lspec.py",
+            "argv": ["git", "status"],
+            "resolved": "/usr/bin/git",
+            "kind": "git-binary",
+            "cwd": "/work",
+            "wall_seconds": 0.5,
+            "returncode": 0,
+            "error": None,
+        }
+        record.update(overrides)
+        return record
+
+    def test_parses_records_by_kind_and_call_site(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            records = [
+                self._record(),
+                self._record(
+                    call_function="_pgit",
+                    call_line=99,
+                    resolved="C:/Git/cmd/git.exe",
+                    kind="git-launcher",
+                    wall_seconds=0.25,
+                ),
+            ]
+            (directory / "lspec-subprocess-41-aa.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n",
+                encoding="utf-8",
+            )
+            parsed = npp.parse_subprocess_dir(directory)
+            sanitized = npp.sanitize_subprocess(parsed, [])
+        self.assertEqual(parsed["files"], 1)
+        self.assertEqual(parsed["processes"], 1)
+        self.assertEqual(parsed["records"], 2)
+        self.assertAlmostEqual(parsed["wall_s"], 0.75)
+        self.assertEqual(parsed["by_kind"]["git-binary"]["records"], 1)
+        self.assertEqual(parsed["by_kind"]["git-launcher"]["records"], 1)
+        self.assertEqual(
+            sorted(parsed["by_call_site"]), ["lspec.py:_pgit:99", "lspec.py:git:728"]
+        )
+        self.assertEqual(sanitized["launcher_records"], 1)
+        self.assertEqual(sanitized["git_binary_records"], 1)
+        self.assertTrue(npp.span_subprocess_complete("cli", parsed))
+
+    def test_malformed_partial_and_schema_are_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            good = json.dumps(self._record())
+            wrong_schema = json.dumps(self._record(schema="other"))
+            missing_field = self._record()
+            del missing_field["kind"]
+            content = "\n".join(
+                [
+                    good,
+                    "not-json",
+                    wrong_schema,
+                    json.dumps(missing_field),
+                ]
+            )
+            # No trailing newline: the last complete-looking line is partial.
+            (directory / "lspec-subprocess-41-bb.jsonl").write_text(
+                content, encoding="utf-8"
+            )
+            parsed = npp.parse_subprocess_dir(directory)
+        self.assertEqual(parsed["records"], 1)
+        self.assertEqual(parsed["malformed"], 2)
+        self.assertEqual(parsed["schema_mismatch"], 1)
+        self.assertEqual(parsed["partial"], 1)
+        self.assertFalse(npp.span_subprocess_complete("cli", parsed))
+
+    def test_missing_directory_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parsed = npp.parse_subprocess_dir(Path(tmp) / "nope")
+        self.assertEqual(parsed["records"], 0)
+        self.assertTrue(parsed["errors"])
+        self.assertFalse(npp.span_subprocess_complete("cli", parsed))
+
+    def test_summary_aggregates_and_sanitizes_subprocess_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "evidence"
+            fixture = Path(tmp) / "fixture"
+            evidence.mkdir()
+            fixture.mkdir()
+            span_dir = evidence / "subprocess" / "000-cli"
+            span_dir.mkdir(parents=True)
+            resolved = str(evidence / "bin" / "git")
+            (span_dir / "lspec-subprocess-41-cc.jsonl").write_text(
+                json.dumps(self._record(resolved=resolved, cwd=str(fixture))) + "\n",
+                encoding="utf-8",
+            )
+            trace = evidence / "trace2" / "000-cli.jsonl"
+            trace.parent.mkdir(parents=True)
+            trace.write_text("", encoding="utf-8")
+            record = SimpleNamespace(
+                name="000-cli",
+                kind="cli",
+                role="w1",
+                cwd=str(fixture),
+                argv=[str(evidence / "lspec.py"), "start"],
+                trace_file=str(trace),
+                subprocess_dir=str(span_dir),
+                sid="sid",
+                rc=0,
+                wall_s=0.1,
+                stdout="",
+                stderr="",
+                phase="measure",
+            )
+            runner = SimpleNamespace(
+                evidence=evidence, fixture=fixture, python="python", records=[record]
+            )
+            summary = npp.summarize(
+                runner,
+                {
+                    "path": Path(tmp) / "src",
+                    "commit": "0" * 40,
+                    "lspec_py_sha256": "0" * 64,
+                    "main_html_sha256": "0" * 64,
+                    "has_announce": False,
+                    "has_claim": False,
+                    "has_board": False,
+                    "has_subprocess_trace": True,
+                },
+                {"base_commit": "x", "seed_commit": "y", "branches": {}},
+                {},
+                {},
+                {},
+            )
+        self.assertEqual(summary["totals"]["subprocess_records"], 1)
+        self.assertEqual(summary["totals"]["subprocess_files"], 1)
+        self.assertTrue(summary["totals"]["subprocess_complete"])
+        self.assertTrue(summary["checks"]["subprocess_traces_complete"])
+        rendered = json.dumps(summary)
+        self.assertNotIn(str(evidence), rendered)
+        self.assertNotIn(str(fixture), rendered)
+        self.assertIn("<evidence>/bin/git", rendered)
+
+
+class LadderNormalizationTests(unittest.TestCase):
+    def test_normalize_sizes_accepts_text_and_lists(self):
+        self.assertEqual(npp.normalize_sizes("1,2,4,8"), [1, 2, 4, 8])
+        self.assertEqual(npp.normalize_sizes("8 2, 1"), [1, 2, 8])
+        self.assertEqual(npp.normalize_sizes([4, 2]), [2, 4])
+
+    def test_normalize_sizes_refuses_bad_input(self):
+        for bad in ("", "0", "-1", "1,1", "1,x", "2.5"):
+            with self.assertRaises(npp.ProbeError):
+                npp.normalize_sizes(bad)
+
+    def test_history_entry_ids_counts_only_merged_entries(self):
+        text = (
+            '<li id="hist-base"></li><li id="hist-1"></li>'
+            '<li id="hist-2"></li><li id="other"></li>'
+        )
+        self.assertEqual(npp.history_entry_ids(text), [1, 2])
+        self.assertEqual(npp.history_entry_ids('<li id="hist-base"></li>'), [])
+
+    def test_require_history_size_refuses_negative_values(self):
+        self.assertEqual(npp.require_history_size(0), 0)
+        self.assertEqual(npp.require_history_size(8), 8)
+        for bad in (-1, None, "1", True):
+            with self.assertRaises(npp.ProbeError):
+                npp.require_history_size(bad)
+
+
+def history_merge(index=1, **overrides):
+    merge = {
+        "index": index,
+        "side_commit": "a" * 12,
+        "merge_commit": "b" * 12,
+        "parents": 2,
+        "receipt": True,
+        "hooks": ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"],
+        "files": ["history.html"],
+        "entry": "hist-%d" % index,
+        "subject": "docs: merge history %d" % index,
+        "side_receipt": True,
+        "side_hooks": [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+        ],
+        "side_subject": "docs: history %d" % index,
+    }
+    merge.update(overrides)
+    return merge
+
+
+class HistoryManifestTests(unittest.TestCase):
+    def test_valid_manifest_passes(self):
+        self.assertEqual(
+            npp.validate_history_manifest([history_merge(1), history_merge(2)], 2),
+            [],
+        )
+
+    def test_wrong_count_parents_receipt_and_hooks_fail(self):
+        cases = [
+            ([history_merge(1)], 2),
+            ([history_merge(1, parents=1)], 1),
+            ([history_merge(1, receipt=False)], 1),
+            ([history_merge(1, side_receipt=False)], 1),
+            ([history_merge(1, hooks=["pre-commit"])], 1),
+            ([history_merge(1, side_hooks=[])], 1),
+            ([history_merge(1, files=["notes.txt"])], 1),
+            ([history_merge(2)], 1),
+        ]
+        for merges, size in cases:
+            self.assertTrue(npp.validate_history_manifest(merges, size))
+
+
+class LadderSummaryTests(unittest.TestCase):
+    def _summary(self, size, hashes=None, records=10, passed=True):
+        return {
+            "history": {"size": size, "count": size, "setup_s": 1.0},
+            "totals": {
+                "git_processes": 100,
+                "git_children": 5,
+                "hook_children": 4,
+                "hook_wall_s": 0.5,
+                "subprocess_records": records,
+                "subprocess_processes": 2,
+                "subprocess_wall_s": 0.25,
+                "subprocess_by_kind": {"git-binary": {"records": records}},
+                "subprocess_complete": True,
+            },
+            "final_content_sha256": hashes or {"main": "m", "motor": "o", "notes": "n"},
+            "measured_wall_s": 2.0,
+            "overall_pass": passed,
+            "error": None,
+        }
+
+    def test_valid_ladder_passes(self):
+        ladder = npp.ladder_summary({1: self._summary(1), 2: self._summary(2)}, [1, 2])
+        self.assertTrue(ladder["overall_pass"])
+        self.assertTrue(all(ladder["checks"].values()))
+        self.assertEqual(ladder["sizes"]["2"]["history_merges"], 2)
+        self.assertEqual(ladder["sizes"]["2"]["history_setup_s"], 1.0)
+        self.assertEqual(ladder["sizes"]["2"]["subprocess_records"], 10)
+
+    def test_wrong_history_size_fails(self):
+        bad = self._summary(2)
+        bad["history"]["count"] = 1
+        ladder = npp.ladder_summary({1: self._summary(1), 2: bad}, [1, 2])
+        self.assertFalse(ladder["checks"]["history_sizes_match"])
+        self.assertFalse(ladder["overall_pass"])
+
+    def test_different_final_contents_fail(self):
+        other = self._summary(
+            2, hashes={"main": "different", "motor": "o", "notes": "n"}
+        )
+        ladder = npp.ladder_summary({1: self._summary(1), 2: other}, [1, 2])
+        self.assertFalse(ladder["checks"]["final_replay_equivalent"])
+        self.assertFalse(ladder["overall_pass"])
+
+    def test_missing_final_hashes_fail(self):
+        missing = self._summary(1)
+        missing["final_content_sha256"] = {}
+        ladder = npp.ladder_summary({1: missing}, [1])
+        self.assertFalse(ladder["checks"]["final_replay_equivalent"])
+        self.assertFalse(ladder["overall_pass"])
+
+    def test_missing_size_fails(self):
+        ladder = npp.ladder_summary({1: self._summary(1)}, [1, 2])
+        self.assertFalse(ladder["checks"]["requested_sizes_run"])
+        self.assertFalse(ladder["overall_pass"])
+
+
 @unittest.skipUnless(SRC is not None, "no clean live-spec checkout to replay")
 class LocalReplayTests(unittest.TestCase):
     def test_three_worker_and_o_replay_is_fresh_process_and_ordered(self):
@@ -575,6 +883,20 @@ class LocalReplayTests(unittest.TestCase):
         self.assertGreater(summary["totals"]["git_processes"], 0)
         self.assertGreater(summary["totals"]["hook_children"], 0)
         self.assertEqual(summary["totals"]["network"], [])
+        self.assertEqual(summary["probe"]["history_size"], 0)
+        self.assertEqual(summary["history"]["count"], 0)
+        self.assertTrue(summary["checks"]["history_entries"])
+        self.assertTrue(summary["checks"]["subprocess_available"])
+        self.assertTrue(summary["checks"]["subprocess_traces_complete"])
+        self.assertGreater(summary["totals"]["subprocess_records"], 0)
+        self.assertEqual(summary["totals"]["subprocess_complete"], True)
+        self.assertTrue(
+            list((evidence / "subprocess").glob("*/lspec-subprocess-*.jsonl"))
+        )
+        self.assertGreaterEqual(summary["setup"]["totals"]["spans"], 2)
+        setup_names = {span["name"] for span in summary["setup"]["spans"]}
+        self.assertIn("fixture-check", setup_names)
+        self.assertIn("trace2-available", setup_names)
         cli = [s for s in summary["spans"] if s["kind"] == "cli"]
         self.assertTrue(cli)
         for span in cli:
@@ -593,6 +915,46 @@ class LocalReplayTests(unittest.TestCase):
             git(fixture, "rev-parse", "--short=12", "HEAD").stdout.strip(),
             summary["orchestrator"]["final_commit"],
         )
+
+    def test_one_historical_merge_replay_is_gated_and_traced(self):
+        evidence = Path(tempfile.mkdtemp(prefix="native-probe-history-test-"))
+        self.addCleanup(shutil.rmtree, evidence, ignore_errors=True)
+        summary = npp.run_local(
+            SimpleNamespace(
+                lspec_src=str(SRC),
+                evidence=str(evidence),
+                main_name="main.html",
+                timeout=120,
+            ),
+            mode="test",
+            allow_temp=True,
+            history_size=1,
+        )
+        self.assertTrue(summary["overall_pass"], summary.get("error"))
+        self.assertEqual(summary["probe"]["history_size"], 1)
+        self.assertEqual(summary["history"]["count"], 1)
+        self.assertEqual(summary["history"]["size"], 1)
+        self.assertTrue(summary["history"]["valid"])
+        self.assertTrue(summary["checks"]["history_valid"])
+        self.assertTrue(summary["checks"]["history_entries"])
+        self.assertTrue(summary["checks"]["subprocess_traces_complete"])
+        self.assertGreater(summary["history"]["setup_s"], 0)
+        self.assertGreater(len(summary["setup"]["spans"]), 0)
+        self.assertGreater(summary["setup"]["totals"]["subprocess_records"], 0)
+        self.assertGreater(summary["totals"]["subprocess_records"], 0)
+        merge = summary["history"]["merges"][0]
+        self.assertEqual(merge["parents"], 2)
+        self.assertTrue(merge["receipt"])
+        self.assertIn("pre-commit", merge["hooks"])
+        self.assertIn("commit-msg", merge["hooks"])
+        self.assertIn("history.html", merge["files"])
+        self.assertTrue((evidence / "history-manifest.json").is_file())
+        fixture = evidence / "run" / "fixture"
+        history = (fixture / "history.html").read_text(encoding="utf-8")
+        self.assertEqual(npp.history_entry_ids(history), [1])
+        self.assertIn("This design requires", (fixture / "main.html").read_text())
+        self.assertIn("125 kW", (fixture / "motor.html").read_text())
+        self.assertEqual((fixture / "notes.txt").read_text(), "third worker\n")
 
 
 if __name__ == "__main__":
