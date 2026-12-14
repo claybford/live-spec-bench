@@ -257,6 +257,9 @@ class StartSpanTests(unittest.TestCase):
             {"start_spans_clean": False},
         )
         self.assertFalse(summary["overall_pass"])
+        local_limits = " ".join(summary["limitations"])
+        self.assertIn("Windows measurement: none in this run", local_limits)
+        self.assertNotIn("no new Windows measurement", local_limits.lower())
 
 
 class EvidenceAndFixtureTests(unittest.TestCase):
@@ -442,13 +445,38 @@ class EvidenceAndFixtureTests(unittest.TestCase):
         self.assertIn("shell banner", str(caught.exception))
         self.assertIn("probe stdout", str(caught.exception))
 
+    def test_windows_limitation_tracks_the_actual_run(self):
+        local = npp.windows_limitation("local-linux", "abc", "Linux")
+        self.assertIn("Windows measurement: none in this run", local)
+        self.assertIn("Linux only", local)
+        self.assertNotIn("no new Windows measurement", local.lower())
+        remote = npp.windows_limitation("windows-ssh", "84b1438", "Windows-11")
+        self.assertIn("Windows measurement:", remote)
+        self.assertIn("84b1438", remote)
+        self.assertIn("Windows-11", remote)
+        self.assertIn("copied back", remote)
+        self.assertNotIn("no new Windows measurement", remote.lower())
+        stale = (
+            "Windows-over-SSH is implemented. A prior run was recorded; this "
+            "revision makes no new Windows measurement."
+        )
+        self.assertTrue(npp.is_windows_limitation(stale))
+        self.assertTrue(npp.is_windows_limitation(remote))
+        self.assertFalse(npp.is_windows_limitation("ordinary limitation"))
+
     def test_successful_remote_run_copies_summary_trace_and_logs(self):
         args = ssh_args()
         args.no_upload = True
         args.timeout = 1
         payload = {
+            "artifact_under_test": {
+                "commit": "84b143808847931c2f282a34028d12bdf6ca7cd4"
+            },
             "probe": {"platform": "Windows-11"},
-            "limitations": [],
+            "limitations": [
+                "Windows-over-SSH is implemented. A prior run was recorded; this "
+                "revision makes no new Windows measurement."
+            ],
             "checks": {},
             "overall_pass": True,
         }
@@ -487,6 +515,15 @@ class EvidenceAndFixtureTests(unittest.TestCase):
                 summary = npp.run_windows_ssh(args)
             self.assertEqual(summary["probe"]["mode"], "windows-ssh")
             self.assertEqual(summary["probe"]["platform_remote"], "Windows-11")
+            windows_lines = [
+                line
+                for line in summary["limitations"]
+                if npp.is_windows_limitation(line)
+            ]
+            self.assertEqual(len(windows_lines), 1)
+            self.assertIn("84b143808847931c2f282a34028d12bdf6ca7cd4", windows_lines[0])
+            self.assertIn("Windows-11", windows_lines[0])
+            self.assertNotIn("no new Windows measurement", windows_lines[0].lower())
             self.assertTrue((local / "summary.json").is_file())
             self.assertTrue((local / "trace2-remote" / "000-w1-start.jsonl").is_file())
             self.assertTrue(

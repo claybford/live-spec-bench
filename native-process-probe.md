@@ -291,10 +291,14 @@ fixture operations it starts remain offline.
   Neither source observes an unrecorded grandchild.
 - Windows-over-SSH's command boundary is tested for `bash -lc`, `cmd /c`,
   upload and download, and the wrapper copies subprocess traces as well as
-  summary, trace2 and logs on success and failure. A clean matched native
-  Windows and Linux run was already recorded at live-spec `75b9bf1` (bench run
-  #16); this revision claims no new Windows measurement. VM and recipe limits
-  in that run preclude precise causal attribution.
+  summary, trace2 and logs on success and failure. The probe generates the
+  Windows limitation from the actual run: a local run says it measured Linux
+  only and makes no Windows claim; a remote run names the concrete artifact
+  commit and remote platform and states that trace2, subprocess traces and
+  logs were copied back. The run-17 record at live-spec `84b1438` is the
+  current Windows ladder measurement; live-spec `75b9bf1` (run #16) remains
+  the prior matched-pair record. VM and recipe limits preclude precise causal
+  attribution.
 - Historical merge setup is excluded from measured spans. The ladder varies
   the number of real gated merges on w3's branch and the `history.html`
   entries they add; it does not vary the measured worker/O operations or the
@@ -314,7 +318,8 @@ fixture operations it starts remain offline.
 No Windows host is needed. The focused tests cover the SSH/SCP command
 boundary (upload, download, `bash -lc`, `cmd /c`, and refusal of an
 unsupported shell), remote summary/trace2/subprocess/log copying on success
-and failure, subprocess parsing and path-sanitized aggregation, malformed and
+and failure, the Windows limitation generated from the actual local or remote
+run, subprocess parsing and path-sanitized aggregation, malformed and
 partial trace handling, ladder normalization, history-manifest validation,
 per-size ladder rollups, start-span rc handling while reconcile/review remain
 intentionally nonzero, trace2 parsing, gate-answer and owed-review parsing,

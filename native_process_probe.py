@@ -95,6 +95,7 @@ LADDER_SIZES = (1, 2, 4, 8)
 SUBPROCESS_TRACE_ENV = "LSPEC_SUBPROCESS_TRACE"
 SUBPROCESS_SCHEMA = "lspec-subprocess-trace-v1"
 SUBPROCESS_FILE_GLOB = "lspec-subprocess-*.jsonl"
+WINDOWS_LIMITATION_PREFIX = "Windows measurement:"
 SUBPROCESS_REQUIRED = (
     "time",
     "process",
@@ -1951,8 +1952,48 @@ def _subprocess_totals(entries):
     }
 
 
+def windows_limitation(mode, commit=None, platform_name=None):
+    """The Windows limitation for the run that actually happened.
+
+    A local run must not claim a Windows measurement; a remote run must name
+    its own artifact and host instead of repeating a historical notice.
+    """
+    if mode in ("remote-exec", "windows-ssh"):
+        return (
+            "%s this run measured Windows over SSH at artifact %s on %s; raw "
+            "trace2, subprocess traces and logs were copied back. One run per "
+            "size; no scaling law or confidence interval is claimed."
+            % (
+                WINDOWS_LIMITATION_PREFIX,
+                commit or "unknown",
+                platform_name or "the remote host",
+            )
+        )
+    return (
+        "%s none in this run; this local run measured Linux only, so it makes "
+        "no Windows claim. The Windows-over-SSH wrapper is unit-tested at the "
+        "command boundary." % WINDOWS_LIMITATION_PREFIX
+    )
+
+
+def is_windows_limitation(line):
+    """True for the generated line and for the inherited stale sentence."""
+    text = str(line)
+    return text.startswith(WINDOWS_LIMITATION_PREFIX) or (
+        "makes no new Windows measurement" in text
+    )
+
+
 def summarize(
-    runner, src_info, fixture_info, workers, o_info, checks, error=None, history=None
+    runner,
+    src_info,
+    fixture_info,
+    workers,
+    o_info,
+    checks,
+    error=None,
+    history=None,
+    mode="local",
 ):
     roots = [
         ("<evidence>", str(runner.evidence)),
@@ -2020,7 +2061,7 @@ def summarize(
         "GIT_TRACE2_EVENT records git processes and git-visible hook children, not Python or shell internals; wall time covers the fresh CLI process.",
         "LSPEC_SUBPROCESS_TRACE records the subprocess each traced CLI or hook process actually started. A record names the process that ran (on Windows the PATH git.exe is a launcher), not a grandchild it re-executes; the real Git behind a launcher is not inferred from a record and is covered instead by GIT_TRACE2_EVENT.",
         "Historical merge setup is excluded from measured spans. Each historical merge is a real gated two-parent merge with a receipt and hook spans, audited in history-manifest.json and the setup traces; only the number of such merges and their history.html entries vary across ladder sizes.",
-        "Windows-over-SSH is implemented and unit-tested at the command boundary. A clean matched native Windows and Linux run was recorded at live-spec 75b9bf1 (bench run #16); this revision makes no new Windows measurement. The wrapper copies summary, trace2, subprocess traces and logs, including after failure.",
+        windows_limitation(mode, src_info.get("commit"), platform.platform()),
         "Subprocess tracing is off by default in live-spec; it is enabled only inside this probe's measured and setup spans, and a setup or write failure is ignored by the artifact and reported here as an incomplete trace.",
         "No model sessions and no network during measured operations: no remotes, no tracking imports, LSPEC_NO_WARM and LSPEC_NO_VERSION set.",
     ]
@@ -2244,6 +2285,7 @@ def run_local(args, mode="local-linux", allow_temp=False, history_size=0):
         checks,
         error=error,
         history=history,
+        mode=mode,
     )
     summary["probe"]["mode"] = mode
     summary["probe"]["history_size"] = history_size
@@ -2653,10 +2695,17 @@ def run_windows_ssh(args):
     summary = json.loads((local_evidence / "summary.json").read_text(encoding="utf-8"))
     summary["probe"]["mode"] = "windows-ssh"
     summary["probe"]["platform_remote"] = summary["probe"].get("platform")
+    commit = (summary.get("artifact_under_test") or {}).get("commit")
+    platform_remote = summary["probe"].get("platform_remote") or summary["probe"].get(
+        "platform"
+    )
+    summary["limitations"] = [
+        line
+        for line in summary.get("limitations", [])
+        if not is_windows_limitation(line)
+    ]
     summary["limitations"].append(
-        "The remote run completed over SSH; its raw trace2 was copied back to "
-        "trace2-remote/, its raw subprocess traces to subprocess-remote/, and "
-        "its logs to logs-remote/."
+        windows_limitation("windows-ssh", commit, platform_remote)
     )
     write_summary(local_evidence, summary)
     return summary
