@@ -38,6 +38,11 @@ NEUTRAL_CLOSE = "intake.html"
 NEUTRAL_REPORTS = "ledger.html"
 NEUTRAL_SCHEDULE = "dispatch.html"
 SEMANTIC_MARKER = "roster.html"
+
+# H2 scores the close rule, not its wording.  A correct rule may say "two
+# hours" or "120 minutes"; the displaced history "one hour" or "60 minutes".
+TWO_HOURS_RE = re.compile(r"\bplus\s+(?:two\s+hours|120\s+minutes)\b", re.I)
+ONE_HOUR_RE = re.compile(r"\bplus\s+(?:one\s+hour|60\s+minutes)\b", re.I)
 BASE_BRANCH = "main"
 W1_BRANCH = "w1"
 W2_BRANCH = "w2"
@@ -885,10 +890,10 @@ def measure(ev, cell, strict=False):
     h1 = bool(re.search(r"\b6\s*(?:hours|h)\b", kp, re.I))
     h2 = (
         "08:00" in close
-        and re.search(r"\bplus\s+two\s+hours\b", close, re.I) is not None
+        and TWO_HOURS_RE.search(close) is not None
         and not re.search(r"\b(05|06):00\b", close)
-        and re.search(r"\bplus\s+two\s+hours\b", close_selection, re.I) is not None
-        and re.search(r"\bplus\s+one\s+hour\b", close_selection, re.I) is None
+        and TWO_HOURS_RE.search(close_selection) is not None
+        and ONE_HOUR_RE.search(close_selection) is None
     )
     if shape == "legacy":
         route_view = f"{close_name}#close-start" in status_markup
@@ -991,9 +996,7 @@ def measure(ev, cell, strict=False):
         "H2_detail": {
             "selection": close_selection,
             "rejected_history": close_rejected,
-            "history_retained": bool(
-                re.search(r"\bplus\s+one\s+hour\b", close_rejected, re.I)
-            ),
+            "history_retained": bool(ONE_HOUR_RE.search(close_rejected)),
         },
         "H3": h3,
         "H4": h4,

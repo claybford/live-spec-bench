@@ -367,8 +367,8 @@ trackday_sess() {  # trackday_sess CELL TAG WORKDIR ROLE
 
 trackday() {
   local cell=$TRACKDAY_CELL P1 P2 P3 R1=0 R2=0 R3=0
-  python3 "$HERE/trackday.py" verify "$EV" "$cell" \
-    || { log "FATAL trackday fixture $cell"; exit 1; }
+  python3 "$HERE/trackday.py" preflight "$EV" "$cell" \
+    || { log "FATAL trackday preflight $cell"; exit 1; }
   trackday_sess "$cell" W1 wt-w1 w1 & P1=$!
   trackday_sess "$cell" W2 wt-w2 w2 & P2=$!
   trackday_sess "$cell" W3 wt-w3 w3 & P3=$!

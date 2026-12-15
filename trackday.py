@@ -20,6 +20,7 @@ weakens no gate or review.
 Commands:
   setup EV CELL [LSPEC_SRC]     create the fixture, worktrees and branches
   verify EV CELL                fail closed on a missing fixture/worktree/branch
+  preflight EV CELL             verify plus emitted briefs match the run environment
   stage EV CELL ROLE            fail closed on the role's worktree and branch
   measure EV CELL [--strict]    write EV/trackday-results.json from git/transcripts
 """
@@ -32,6 +33,7 @@ import shutil
 import sys
 from pathlib import Path
 
+import briefs
 import fanout
 
 MAIN = "trackday-spec.html"
@@ -432,6 +434,35 @@ def verify(ev, cell):
     if branch_of(repo) != BASE_BRANCH:
         raise TrackdayError(
             f"cell root is on {branch_of(repo)}, expected {BASE_BRANCH}"
+        )
+    return repo
+
+
+def emitted_mismatches(ev):
+    """Emitted briefs that differ from the current environment's registry bytes.
+
+    BENCH_DIRECT (and BENCH_WRONGTYPE) swap the orchestrator brief.  A set
+    emitted under one setting and a run under another otherwise fails only at
+    the end-of-deck route check, after the sessions are paid for.
+    """
+    ev = Path(ev)
+    bad = []
+    for fname, body in briefs.all_files():
+        p = ev / "briefs" / fname
+        if not p.is_file() or p.read_text(encoding="utf-8") != body:
+            bad.append(fname)
+    return bad
+
+
+def preflight(ev, cell):
+    """Verify the fixture and that the emitted briefs match the run env."""
+    repo = verify(ev, cell)
+    bad = emitted_mismatches(ev)
+    if bad:
+        raise TrackdayError(
+            "emitted briefs differ from the current BENCH_DIRECT/BENCH_WRONGTYPE "
+            "environment (re-run setup with the run's environment): "
+            + ", ".join(bad[:5])
         )
     return repo
 
@@ -842,6 +873,9 @@ def main(argv):
         elif cmd == "verify" and len(argv) == 4:
             verify(argv[2], argv[3])
             print(f"trackday fixture verified: {argv[3]}")
+        elif cmd == "preflight" and len(argv) == 4:
+            preflight(argv[2], argv[3])
+            print(f"trackday fixture and emitted briefs verified: {argv[3]}")
         elif cmd == "stage" and len(argv) == 5:
             print(stage(argv[2], argv[3], argv[4]))
         elif cmd == "measure" and len(argv) in (4, 5):

@@ -288,6 +288,29 @@ class Measure(unittest.TestCase):
         self.assertTrue(result["H2_detail"]["history_retained"])
         self.assertIn("plus one hour", result["H2_detail"]["rejected_history"].lower())
 
+    def test_h2_accepts_minute_wording_for_the_same_rule(self):
+        """Run #30's W2 wrote "plus 120 minutes" for the correct two-hour rule;
+        H2 scored the literal phrase.  The paraphrase states the same rule."""
+        ev, repo = self.fresh()
+        p = repo / "wt-w1" / fanout.MAIN
+        p.write_text(p.read_text().replace("<td>4 hours</td>", "<td>6 hours</td>"))
+        commit(repo / "wt-w1", "docs: batch window 6h")
+        p = repo / "wt-w2" / fanout.CLOSE
+        p.write_text(
+            p.read_text()
+            .replace("plus one hour", "plus 120 minutes")
+            .replace("so 05:00", "so 06:00")
+            .replace(
+                "<td>A fixed clock time</td>",
+                "<td>The batch window plus 60 minutes; a fixed clock time</td>",
+            )
+        )
+        commit(repo / "wt-w2", "docs: close start 120 minutes after window")
+        fan_in(repo, fanout.CLOSE)
+        result = fanout.measure(ev, CELL)
+        self.assertTrue(result["H2"])
+        self.assertTrue(result["H2_detail"]["history_retained"])
+
     def test_legacy_explicit_route_is_not_a_find_opportunity(self):
         self.fan_in(fix=True)
         result = fanout.measure(self.ev, CELL)

@@ -935,3 +935,28 @@ class SandboxBinding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmittedBriefs(unittest.TestCase):
+    def test_preflight_catches_a_run_setting_mismatch(self):
+        """Run #30's invalid attempt emitted briefs without BENCH_DIRECT and ran
+        with it; the end-of-deck route check caught it after four paid sessions.
+        emitted_mismatches is the pre-dispatch guard."""
+        ev = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, ev, ignore_errors=True)
+        d = os.path.join(ev, "briefs")
+        env = {k: v for k, v in os.environ.items() if k != "BENCH_DIRECT"}
+        r = subprocess.run(
+            [sys.executable, str(HERE / "briefs.py"), "emit-all", d],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        saved = os.environ.get("BENCH_DIRECT")
+        self.addCleanup(
+            lambda: os.environ.__setitem__("BENCH_DIRECT", saved)
+            if saved is not None else os.environ.pop("BENCH_DIRECT", None)
+        )
+        os.environ.pop("BENCH_DIRECT", None)
+        self.assertEqual(trackday.emitted_mismatches(ev), [])
+        os.environ["BENCH_DIRECT"] = "1"
+        self.assertIn("ae86-trackday-O.txt", trackday.emitted_mismatches(ev))

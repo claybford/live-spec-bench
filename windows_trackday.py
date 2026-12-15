@@ -113,7 +113,7 @@ def main(argv=None):
         pass
 
     trackday.setup(ev, args.cell, Path(args.src))
-    trackday.verify(ev, args.cell)
+    trackday.preflight(ev, args.cell)
     note("setup DONE")
 
     running = []
