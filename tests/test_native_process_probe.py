@@ -233,6 +233,19 @@ class StartSpanTests(unittest.TestCase):
         records = [SimpleNamespace(name=name, rc=0) for name in npp.START_SPANS[:-1]]
         self.assertFalse(npp.start_spans_ok(records))
 
+    def test_resume_start_is_required_and_nonzero_fails(self):
+        self.assertIn("o-start-resume", npp.START_SPANS)
+        records = [
+            SimpleNamespace(name=name, rc=0)
+            for name in npp.START_SPANS
+            if name != "o-start-resume"
+        ]
+        self.assertFalse(npp.start_spans_ok(records))
+        records.append(SimpleNamespace(name="o-start-resume", rc=0))
+        self.assertTrue(npp.start_spans_ok(records))
+        next(r for r in records if r.name == "o-start-resume").rc = 1
+        self.assertFalse(npp.start_spans_ok(records))
+
     def test_overall_pass_requires_start_spans_clean(self):
         runner = SimpleNamespace(
             evidence=Path("/evidence"),
@@ -260,6 +273,91 @@ class StartSpanTests(unittest.TestCase):
         local_limits = " ".join(summary["limitations"])
         self.assertIn("Windows measurement: none in this run", local_limits)
         self.assertNotIn("no new Windows measurement", local_limits.lower())
+
+    def test_overall_pass_requires_resume_floor_carried(self):
+        runner = SimpleNamespace(
+            evidence=Path("/evidence"),
+            fixture=Path("/fixture"),
+            python="python",
+            records=[],
+        )
+        summary = npp.summarize(
+            runner,
+            {
+                "path": Path("/src"),
+                "commit": "0" * 40,
+                "lspec_py_sha256": "0" * 64,
+                "main_html_sha256": "0" * 64,
+                "has_announce": True,
+                "has_claim": True,
+                "has_board": True,
+            },
+            {"base_commit": "0" * 40, "branches": {}},
+            {},
+            {},
+            {"start_spans_clean": True, "resume_floor_carried": False},
+        )
+        self.assertFalse(summary["overall_pass"])
+
+
+class ResumeStateTests(unittest.TestCase):
+    def test_state_path_uses_dot_git_dir_or_worktree_gitdir_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            state_dir = repo / ".git" / "lspec"
+            state_dir.mkdir(parents=True)
+            handoff = {"head": "a" * 40, "floor": "b" * 40}
+            state_path = state_dir / "handoff.json"
+            state_path.write_text(json.dumps(handoff), encoding="utf-8")
+            self.assertEqual(
+                npp.repo_state_path(repo, "handoff.json"), state_path.resolve()
+            )
+            self.assertEqual(npp.read_repo_state(repo, "handoff.json"), handoff)
+
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gitdir = Path(tmp) / "gitdirs" / "wt"
+            (gitdir / "lspec").mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: %s\n" % gitdir, encoding="utf-8")
+            self.assertEqual(
+                npp.repo_state_path(wt, "request.json"),
+                (gitdir / "lspec" / "request.json").resolve(),
+            )
+            relative = wt / "relative-gitdir"
+            (relative / "lspec").mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: relative-gitdir\n", encoding="utf-8")
+            self.assertEqual(
+                npp.repo_state_path(wt, "request.json"),
+                (relative / "lspec" / "request.json").resolve(),
+            )
+
+    def test_missing_or_malformed_state_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / ".git" / "lspec").mkdir(parents=True)
+            with self.assertRaises(npp.ProbeError):
+                npp.read_repo_state(repo, "handoff.json")
+            (repo / ".git" / "lspec" / "request.json").write_text(
+                "[]\n", encoding="utf-8"
+            )
+            with self.assertRaises(npp.ProbeError):
+                npp.read_repo_state(repo, "request.json")
+            with self.assertRaises(npp.ProbeError):
+                npp.repo_state_path(Path(tmp) / "missing", "handoff.json")
+
+    def test_resume_floor_carried_compares_handoff_floor_or_head(self):
+        head = "a" * 40
+        floor = "b" * 40
+        self.assertTrue(
+            npp.resume_floor_carried({"head": head, "floor": floor}, {"floor": floor})
+        )
+        self.assertFalse(
+            npp.resume_floor_carried({"head": head, "floor": floor}, {"floor": head})
+        )
+        self.assertTrue(npp.resume_floor_carried({"head": head}, {"floor": head}))
+        self.assertFalse(npp.resume_floor_carried({"head": head}, {}))
+        self.assertFalse(npp.resume_floor_carried({}, {"floor": head}))
+        self.assertFalse(npp.resume_floor_carried(None, {"floor": head}))
 
 
 class EvidenceAndFixtureTests(unittest.TestCase):
@@ -930,6 +1028,26 @@ class LocalReplayTests(unittest.TestCase):
         self.assertTrue(
             list((evidence / "subprocess").glob("*/lspec-subprocess-*.jsonl"))
         )
+        self.assertTrue(summary["checks"]["resume_floor_carried"])
+        resume = [s for s in summary["spans"] if s["name"] == "o-start-resume"]
+        self.assertEqual(len(resume), 1)
+        resume_span = resume[0]
+        self.assertEqual(resume_span["kind"], "cli")
+        self.assertEqual(resume_span["rc"], 0)
+        self.assertIn("--resume", resume_span["argv"])
+        self.assertIn(summary["orchestrator"]["handoff_head"], resume_span["argv"])
+        self.assertGreater(resume_span["git_processes"], 0)
+        self.assertTrue(resume_span["subprocess"]["complete"])
+        self.assertGreater(resume_span["subprocess"]["records"], 0)
+        self.assertTrue((evidence / resume_span["trace2"]).is_file())
+        self.assertEqual(
+            summary["totals"]["git_processes"],
+            sum(s["git_processes"] for s in summary["spans"]),
+        )
+        self.assertEqual(
+            summary["totals"]["subprocess_records"],
+            sum(s["subprocess"]["records"] for s in summary["spans"]),
+        )
         self.assertGreaterEqual(summary["setup"]["totals"]["spans"], 2)
         setup_names = {span["name"] for span in summary["setup"]["spans"]}
         self.assertIn("fixture-check", setup_names)
@@ -952,6 +1070,14 @@ class LocalReplayTests(unittest.TestCase):
             git(fixture, "rev-parse", "--short=12", "HEAD").stdout.strip(),
             summary["orchestrator"]["final_commit"],
         )
+        head = git(fixture, "rev-parse", "HEAD").stdout.strip()
+        self.assertGreater(summary["orchestrator"]["resume_s"], 0)
+        self.assertEqual(summary["orchestrator"]["handoff_head"], head)
+        self.assertEqual(
+            summary["orchestrator"]["resume_floor"],
+            summary["orchestrator"]["handoff_floor"],
+        )
+        self.assertTrue(summary["orchestrator"]["resume_floor_carried"])
 
     def test_one_historical_merge_replay_is_gated_and_traced(self):
         evidence = Path(tempfile.mkdtemp(prefix="native-probe-history-test-"))

@@ -89,6 +89,7 @@ START_SPANS = tuple("%s-start" % role for role in WORKER_BRANCHES) + (
     "o-start",
     "o-start-review-owed",
     "o-start-final",
+    "o-start-resume",
 )
 REQUIRED_VERBS = ("start", "reconcile", "finish", "review")
 LADDER_SIZES = (1, 2, 4, 8)
@@ -192,6 +193,65 @@ def start_spans_ok(records):
     """
     seen = {rec.name: rec.rc for rec in records if rec.name in START_SPANS}
     return set(seen) == set(START_SPANS) and all(rc == 0 for rc in seen.values())
+
+
+def git_dir_for_repo(repo):
+    """Resolve REPO's per-worktree git dir without starting Git.
+
+    Matches live-spec's state layout: state files live in ``<git-dir>/lspec/``.
+    A normal checkout's ``.git`` is that directory; a linked worktree's
+    ``.git`` file names it.  Path handles both Linux and Windows separators.
+    """
+    repo = Path(repo)
+    dotgit = repo / ".git"
+    try:
+        if dotgit.is_dir():
+            return dotgit.resolve()
+        if dotgit.is_file():
+            lines = dotgit.read_text(encoding="utf-8", errors="replace").splitlines()
+            line = lines[0].strip() if lines else ""
+            if line.lower().startswith("gitdir:"):
+                target = line.split(":", 1)[1].strip()
+                if target:
+                    path = Path(target)
+                    if not path.is_absolute():
+                        path = repo / path
+                    return path.resolve()
+        if (repo / "HEAD").is_file() and (repo / "objects").is_dir():
+            return repo.resolve()
+    except OSError as exc:
+        raise ProbeError("cannot resolve git dir for %s: %s" % (repo, exc))
+    raise ProbeError("cannot resolve git dir for %s" % repo)
+
+
+def repo_state_path(repo, name):
+    """Path of a live-spec state file such as handoff.json or request.json."""
+    return git_dir_for_repo(repo) / "lspec" / name
+
+
+def read_repo_state(repo, name):
+    """Read a live-spec state JSON object for REPO, failing closed."""
+    path = repo_state_path(repo, name)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ProbeError("cannot read live-spec state %s: %s" % (name, exc))
+    if not isinstance(data, dict):
+        raise ProbeError("live-spec state %s is not a JSON object" % name)
+    return data
+
+
+def resume_floor_carried(handoff, request):
+    """True when a resumed request carries finish's handoff head/floor."""
+    handoff = handoff if isinstance(handoff, dict) else {}
+    request = request if isinstance(request, dict) else {}
+    expected = handoff.get("floor") or handoff.get("head")
+    return (
+        isinstance(expected, str)
+        and bool(expected)
+        and request.get("floor") == expected
+    )
 
 
 def network_commands(start_events):
@@ -1789,6 +1849,31 @@ def orchestrator(runner, repo, workers, started):
         raise ProbeError(
             "O finish failed:\n%s" % (finish.stdout + finish.stderr)[-2000:]
         )
+    handoff = read_repo_state(repo, "handoff.json")
+    handoff_head = handoff.get("head")
+    if not isinstance(handoff_head, str) or not handoff_head:
+        raise ProbeError("O finish recorded no handoff head")
+    handoff_floor = handoff.get("floor") or handoff_head
+    resume = runner.cli(
+        "o-start-resume",
+        "O",
+        repo,
+        "start",
+        "--resume",
+        handoff_head,
+        session="probe-O",
+    )
+    if resume.rc != 0:
+        raise ProbeError(
+            "O start --resume exited %d:\n%s"
+            % (resume.rc, (resume.stdout + resume.stderr)[-2000:])
+        )
+    try:
+        resumed_request = read_repo_state(repo, "request.json")
+    except ProbeError:
+        resumed_request = {}
+    resumed_floor = resumed_request.get("floor")
+    floor_carried = resume_floor_carried(handoff, resumed_request)
     parents = runner.git(
         "o-final-parents",
         "O",
@@ -1814,6 +1899,11 @@ def orchestrator(runner, repo, workers, started):
         "final_parents": len(parents) - 1,
         "hooks": [h["name"] for h in parsed["hook_spans"]],
         "finish_s": finish.wall_s,
+        "handoff_head": handoff_head,
+        "handoff_floor": handoff_floor,
+        "resume_s": resume.wall_s,
+        "resume_floor": resumed_floor,
+        "resume_floor_carried": floor_carried,
         "final_review_owed": final_owed,
         "final_clean": not status.stdout.strip(),
         "span_s": ended - t0,
@@ -2255,6 +2345,7 @@ def run_local(args, mode="local-linux", allow_temp=False, history_size=0):
         checks["final_clean"] = (
             bool(o_info.get("final_clean")) and o_info.get("final_review_owed", 1) == 0
         )
+        checks["resume_floor_carried"] = bool(o_info.get("resume_floor_carried"))
         final_hashes = {
             "main": sha256_file(fixture / "main.html"),
             "motor": sha256_file(fixture / "motor.html"),

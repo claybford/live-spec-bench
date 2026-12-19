@@ -133,7 +133,9 @@ inside the span. After a Windows run they arrive under `subprocess-remote/`.
   per historical merge (side commit, merge commit, parent count,
   `Reconciled:` receipt, hook names, files, entry id), plus `valid`;
 - worker spans (`t_start`, `t_end`, `start_s`, `reconcile_s`, `commit_s`);
-- the O span and its merge / review / finish steps;
+- the O span and its merge / review / finish / resume steps, including the
+  pre-resume handoff `head` and `floor`, `resume_s`, the resumed request's
+  `resume_floor`, and `resume_floor_carried`;
 - per measured span: wall time, trace2 git process / child / hook counts, hook
   names and durations, and a subprocess aggregate with file/process/record
   counts, malformed, schema-mismatch, partial and error counts, subprocess
@@ -142,9 +144,12 @@ inside the span. After a Windows run they arrive under `subprocess-remote/`.
 - totals across measured spans, including the same subprocess aggregates, and
   a separate `setup.totals` for setup spans (fixture validation and
   historical merges); `history.setup_s` is the historical-merge setup time;
-- `start_spans_clean`, which requires every worker and O `start` span to exit
-  0; reconcile, review and other gate spans may intentionally exit 1 while
-  questions remain;
+- `start_spans_clean`, which requires every worker and O `start` span
+  (including `o-start-resume`) to exit 0; reconcile, review and other gate
+  spans may intentionally exit 1 while questions remain;
+- `resume_floor_carried`, which requires the request opened by
+  `o-start-resume` to carry forward finish's recorded handoff floor (or head
+  when no separate floor exists);
 - `subprocess_available` and `subprocess_traces_complete`, which fail closed
   when the artifact produces no usable trace, a malformed line, a bad schema,
   a partial final line, an unreadable file, or no trace file for a measured CLI
@@ -222,7 +227,12 @@ sequential-recovery replay:
    that `start` still reports the owed review. It aborts that merge, records
    the review (`review main.html#claim`), re-prepares the w3 merge, gates and
    commits the final two-parent merge, confirms no review is owed, and runs
-   `finish`.
+   `finish`. After `finish` records the handoff, O reads the handoff state and
+   runs one measured `start --resume <handoff head>` span (`o-start-resume`),
+   then verifies the resumed request carries finish's floor forward.
+   `final_review_owed` and `final_clean` remain sampled from the pre-resume
+   final `start` and working-tree status; the clean open request left by the
+   resume is state under `.git/lspec/` and does not change them.
 
 Every measured commit except w2's branch commit and O's w2 merge runs through
 the real pre-commit, prepare-commit-msg, commit-msg and post-commit hooks.
@@ -232,7 +242,10 @@ The probe fails closed on:
 
 - a missing verb, a dirty `LSPEC_SRC`, or an artifact without
   `LSPEC_SUBPROCESS_TRACE`;
-- any worker or O `start` span exiting nonzero (`start_spans_clean`);
+- any worker or O `start` span exiting nonzero (`start_spans_clean`, which
+  includes `o-start-resume`);
+- a missing or unreadable finish handoff, or a resumed request that does not
+  carry the handoff floor/head forward (`resume_floor_carried`);
 - a fixture whose `check` is not green;
 - missing `GIT_TRACE2_EVENT` output or no usable subprocess trace;
 - malformed, partial or unreadable subprocess records, or a measured CLI span
@@ -321,10 +334,11 @@ unsupported shell), remote summary/trace2/subprocess/log copying on success
 and failure, the Windows limitation generated from the actual local or remote
 run, subprocess parsing and path-sanitized aggregation, malformed and
 partial trace handling, ladder normalization, history-manifest validation,
-per-size ladder rollups, start-span rc handling while reconcile/review remain
-intentionally nonzero, trace2 parsing, gate-answer and owed-review parsing,
-evidence/fixture refusal, one real local three-worker/O replay, and one real
-local replay carrying a gated historical merge:
+per-size ladder rollups, start-span rc handling (including `o-start-resume`)
+while reconcile/review remain intentionally nonzero, handoff/resume state
+path and floor-carry helpers, trace2 parsing, gate-answer and owed-review
+parsing, evidence/fixture refusal, one real local three-worker/O replay, and
+one real local replay carrying a gated historical merge:
 
 ```sh
 LSPEC_SRC=/path/to/a/trace-capable/live-spec \
