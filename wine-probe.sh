@@ -105,10 +105,14 @@ wine reg add 'HKCU\Environment' /v Path /d "$WINPATH" /f >"$LOGS/reg.log" 2>&1 |
 
 # ---- scratch: the real tool, and a minimal valid main fixture -------------
 rm -rf "$WORK"/wtprobe "$WORK"/wt-a "$WORK"/ann2 "$WORK"/ann6 "$WORK"/crlf "$WORK"/eol \
-       "$WORK"/lock_*.json "$WORK"/*.json "$WORK"/*.rc "$WORK"/*.successes \
+       "$WORK"/lspec_core "$WORK"/lock_*.json "$WORK"/*.json "$WORK"/*.rc "$WORK"/*.successes \
        "$WORK"/boardtest.html* "$WORK"/ann_*.log "$WORK"/six_*.log "$WORK"/two_*.log
 rm -f "$WORK"/*.log
 cp "$SRC/lspec.py" "$WORK/lspec.py"
+if [ -d "$SRC/lspec_core" ]; then
+  cp -r "$SRC/lspec_core" "$WORK/lspec_core"
+  rm -rf "$WORK/lspec_core/__pycache__"
+fi
 cat > "$WORK/main.html" <<'HTML'
 <!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Probe main</title></head><body><main>
 <h1>Probe main</h1>
@@ -250,6 +254,7 @@ winerun() { # cwd logfile cmd...
 mk_repo() { # dir
   local d="$1"; rm -rf "$d"; mkdir -p "$d"
   cp "$WORK/lspec.py" "$WORK/main.html" "$SRC/.gitattributes" "$d"/ 2>/dev/null
+  [ ! -d "$WORK/lspec_core" ] || cp -r "$WORK/lspec_core" "$d/"
   ( cd "$d" && wine "$GIT" init -q && wine "$GIT" config user.email p@example.invalid \
       && wine "$GIT" config user.name "Wine Probe" && wine "$GIT" config core.autocrlf false \
       && wine "$GIT" add -A && wine "$GIT" commit -q -m base ) >>"$LOGS/mkrepo.log" 2>&1
@@ -292,6 +297,8 @@ mkdir -p "$WORK/eol/with" "$WORK/eol/without"
 cp "$WORK/lspec.py" "$WORK/eol/with/" 2>/dev/null
 [ -f "$SRC/.gitattributes" ] && cp "$SRC/.gitattributes" "$WORK/eol/with/"
 cp "$WORK/lspec.py" "$WORK/eol/without/"
+[ ! -d "$WORK/lspec_core" ] || cp -r "$WORK/lspec_core" "$WORK/eol/with/"
+[ ! -d "$WORK/lspec_core" ] || cp -r "$WORK/lspec_core" "$WORK/eol/without/"
 for side in with without; do
   ( cd "$WORK/eol/$side" && wine "$GIT" init -q && wine "$GIT" config user.email p@example.invalid \
       && wine "$GIT" config user.name "Wine Probe" && wine "$GIT" config core.autocrlf true \

@@ -186,7 +186,7 @@ class SourceIndependence(unittest.TestCase):
         wanted = [
             f
             for f in files
-            if f in toolset or f.startswith(("util/", "hooks/", "models/"))
+            if f in toolset or f.startswith(("util/", "hooks/", "models/", "lspec_core/"))
         ]
         if "lspec.py" not in wanted:
             return False

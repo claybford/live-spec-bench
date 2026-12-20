@@ -24,12 +24,19 @@ import native_process_probe as npp  # noqa: E402
 
 
 def has_subprocess_trace(path):
-    try:
-        return "LSPEC_SUBPROCESS_TRACE" in (path / "lspec.py").read_text(
-            encoding="utf-8", errors="replace"
-        )
-    except OSError:
-        return False
+    sources = [path / "lspec.py"]
+    package = path / "lspec_core"
+    if package.is_dir():
+        sources += sorted(package.rglob("*.py"))
+    for source in sources:
+        try:
+            if "LSPEC_SUBPROCESS_TRACE" in source.read_text(
+                encoding="utf-8", errors="replace"
+            ):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def find_src():

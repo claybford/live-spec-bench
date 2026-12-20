@@ -475,10 +475,15 @@ def copy_tool(src, repo):
         source = src / name
         if source.is_file():
             shutil.copy2(source, repo / name)
-    for name in ("hooks", "models", "util"):
+    for name in ("hooks", "models", "util", "lspec_core"):
         source = src / name
         if source.is_dir():
-            shutil.copytree(source, repo / name, dirs_exist_ok=True)
+            shutil.copytree(
+                source,
+                repo / name,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
 
 
 def state_path(ev, cell):

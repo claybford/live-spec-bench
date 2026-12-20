@@ -54,8 +54,8 @@ positive size integrates that many real historical merges before the measured
 replay.
 
 `--lspec-src` must be a clean git checkout (a commit, not a dirty tree) whose
-`lspec.py` carries the opt-in subprocess trace. Its `lspec.py`, `hooks/`,
-`models/`, `util/`, launchers and stylesheet are copied into the fixture.
+`lspec.py` and its `lspec_core/` package carry the opt-in subprocess trace. The
+tool's `lspec.py`, `lspec_core/`, `hooks/`, `models/`, `util/`, launchers and stylesheet are copied into the fixture.
 `--evidence` must be persistent and outside the repository; temporary paths
 are refused.
 

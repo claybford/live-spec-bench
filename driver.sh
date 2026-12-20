@@ -138,6 +138,10 @@ setup() {
         git -C "$BASE" init -q
         if [ "$ARM" = method ]; then   # the tool rides only in the method arm (dl-baseline)
           cp "$SRC/lspec.py" "$BASE/"
+          if [ -d "$SRC/lspec_core" ]; then
+            cp -r "$SRC/lspec_core" "$BASE/"
+            rm -rf "$BASE/lspec_core/__pycache__"
+          fi
           cp -r "$SRC/hooks" "$BASE/"
           [ ! -d "$SRC/models" ] || cp -r "$SRC/models" "$BASE/"   # find's model, on a basis that carries one
         fi

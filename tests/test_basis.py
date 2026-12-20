@@ -89,7 +89,11 @@ class Basis(unittest.TestCase):
         env = {**os.environ, "LSPEC_SRC": d, "BENCH_EV": ev, "LSPEC_BENCH_INHIBITED": "1"}
         r = subprocess.run(["bash", str(HERE / "driver.sh"), "setup"], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        tool = ["lspec.py", "hooks"] + (["models"] if Path(d, "models").is_dir() else [])
+        tool = (
+            ["lspec.py", "hooks"]
+            + (["lspec_core"] if Path(d, "lspec_core").is_dir() else [])
+            + (["models"] if Path(d, "models").is_dir() else [])
+        )
         for name in tool:
             self.assertTrue(Path(ev, "subjects", "ae86-base", name).exists(), name)
             self.assertFalse(Path(ev, "subjects", "ae86-base-baseline", name).exists(), name)

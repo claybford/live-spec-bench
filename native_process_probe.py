@@ -353,10 +353,15 @@ def copy_tool(src, repo):
         source = Path(src) / name
         if source.is_file():
             shutil.copy2(source, Path(repo) / name)
-    for name in ("hooks", "models", "util"):
+    for name in ("hooks", "models", "util", "lspec_core"):
         source = Path(src) / name
         if source.is_dir():
-            shutil.copytree(source, Path(repo) / name, dirs_exist_ok=True)
+            shutil.copytree(
+                source,
+                Path(repo) / name,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
 
 
 def load_live_fixture(src):
@@ -487,6 +492,12 @@ def validate_src(src):
         raise ProbeError("LSPEC_SRC has no lspec.py: %s" % src, exit_code=2)
     if not (src / "hooks").is_dir():
         raise ProbeError("LSPEC_SRC has no hooks/: %s" % src, exit_code=2)
+    package = src / "lspec_core"
+    if package.exists() and not (package / "__init__.py").is_file():
+        raise ProbeError(
+            "LSPEC_SRC has an incomplete lspec_core package: %s" % src,
+            exit_code=2,
+        )
     top = _plain(["git", "-C", str(src), "rev-parse", "--show-toplevel"], check=False)
     if top.returncode:
         raise ProbeError("LSPEC_SRC is not a git checkout: %s" % src, exit_code=2)
@@ -508,10 +519,15 @@ def validate_src(src):
         )
     main_name = "live-spec.html"
     main_path = src / main_name
-    try:
-        tool_text = (src / "lspec.py").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        tool_text = ""
+    tool_sources = [src / "lspec.py"]
+    if package.is_dir():
+        tool_sources += sorted(package.rglob("*.py"))
+    tool_text = ""
+    for path in tool_sources:
+        try:
+            tool_text += path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
     return {
         "path": src,
         "commit": commit,
